@@ -1,0 +1,16 @@
+# Your own IDs, paths and data
+service.json
+*.sqlite
+*.sqlite-*
+*.log
+.env
+stop.request
+runtime/
+work/
+memory/
+results/
+
+# Python
+.venv/
+__pycache__/
+*.pyc

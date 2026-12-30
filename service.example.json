@@ -1,0 +1,57 @@
+{
+  "team": "T0EXAMPLE",
+  "app": "A0EXAMPLE",
+  "owner": "U0EXAMPLE",
+  "bot_user": "U0EXAMPLEBOT",
+  "channels": ["C0EXAMPLE"],
+  "default_worker": "auto",
+  "ack_on_accept": true,
+  "natural_language": false,
+  "acceptance_check": false,
+  "catch_up": false,
+  "handoff_card": false,
+  "thread_context": false,
+  "share_folder": "",
+  "mail_assistant": null,
+  "max_prompt_chars": 6000,
+  "max_queue": 10,
+  "max_event_age": 1800,
+  "timeouts": {"claude": 600, "codex": 900, "antigravity": 600, "intent": 60},
+  "profiles": {
+    "claude": {"launcher": "C:\\Users\\YOU\\.local\\bin\\claude.exe"},
+    "codex": {"launcher": "C:\\Users\\YOU\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe"},
+    "antigravity": {"launcher": "C:\\Users\\YOU\\AppData\\Local\\agy\\bin\\agy.exe", "model": "gemini-4-neon-medium"}
+  },
+  "delegates": [
+    {
+      "name": "Scout",
+      "user": "U0EXAMPLESCOUT",
+      "app": "A0EXAMPLESCOUT",
+      "enabled": false,
+      "commands": ["task", "council"],
+      "per_hour": 6
+    },
+    {
+      "name": "Pilot",
+      "user": "U0EXAMPLE",
+      "app": "A0EXAMPLEPILOT",
+      "enabled": false,
+      "commands": ["task", "council"],
+      "per_hour": 6,
+      "direct_requests": true,
+      "memory_scope": "pilot",
+      "memory_proposals": true,
+      "footer": "Pilot"
+    },
+    {
+      "name": "Relay",
+      "user": "U0EXAMPLE",
+      "app": "A0EXAMPLERELAY",
+      "enabled": false,
+      "commands": ["task", "council"],
+      "per_hour": 6,
+      "tag_required": true,
+      "aliases": ["Claude Relay"]
+    }
+  ]
+}

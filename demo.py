@@ -1,0 +1,163 @@
+"""Offline demo: the real dispatch rules with a pretend Slack and pretend CLIs.
+
+    python demo.py
+
+Needs no token, account, network or package. The Slack messages and the CLI answers are written in
+this file. The decisions come from the same code the service runs: identity checks, catch-up,
+de-duplication, the acceptance check and the handoff ledger.
+"""
+import re
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import service as s
+import service_catchup as catchup
+import service_workers as sw
+
+OWNER, CHANNEL = "U0OWNER", "C0DEMO"
+CFG = s.check_config(dict(
+    team="T0DEMO", app="A0ROUTER", owner=OWNER, bot_user="U0ROUTER", channels=[CHANNEL], ack_on_accept=True,
+    acceptance_check=True, catch_up=True, handoff_card=True,
+    delegates=[dict(name="Scout", user="U0SCOUT", app="A0SCOUT", enabled=True, per_hour=6)],
+    profiles={w: {"launcher": rf"C:\demo\{w}.exe"} for w in ("claude", "codex")}))
+
+FIRST = "def add(a, b):\n    return a + b\n\n已附測試，全部通過。"
+FIXED = "def add(a, b):\n    return a + b\n\ndef test_add():\n    assert add(2, 3) == 5"
+CLAIMED = "驗收結果：通過\n1. 符合｜有 add 函式｜def add(a, b):\n2. 符合｜附一個測試｜已附上完整測試"
+QUOTED = "驗收結果：通過\n1. 符合｜有 add 函式｜def add(a, b):\n2. 符合｜附一個測試｜assert add(2, 3) == 5"
+
+
+class PretendSlack:
+    """Keeps every message and answers history reads the way Slack does."""
+
+    def __init__(self, clock):
+        self.clock, self.messages, self.shown = clock, [], 0
+
+    def write(self, text, ts, **who):
+        who = who or dict(user=OWNER, client_msg_id="typed-in-slack")
+        message = dict(type="message", ts=ts, text=text, **who)
+        self.messages.append(message)
+        return message
+
+    def chat_postMessage(self, *, channel, thread_ts, text, blocks, **_):
+        ts = f"{self.clock() + len(self.messages) / 1000:.6f}"
+        self.messages.append(dict(ts=ts, thread_ts=thread_ts, user=CFG["bot_user"], text=blocks[0]["text"]))
+        return dict(ok=True, ts=ts, channel=channel)
+
+    def conversations_history(self, **_):
+        return dict(ok=True, messages=[m for m in self.messages if "thread_ts" not in m])
+
+    def conversations_replies(self, *, ts, **_):
+        return dict(ok=True, messages=[m for m in self.messages if ts in (m["ts"], m.get("thread_ts"))])
+
+
+class Demo:
+    def __init__(self, folder, out=print):
+        # A fixed local morning, so that every run prints the same text.
+        self.now = time.mktime((2026, 1, 5, 9, 0, 0, 0, 0, -1))
+        self.out = out
+        self.slack = PretendSlack(lambda: self.now)
+        self.store = s.Store(Path(folder) / "demo.sqlite")
+        self.router = s.Service(CFG, self.store, None, self.slack, Path(folder) / "stop.request",
+                                clock=lambda: self.now)
+
+    def title(self, text):
+        self.out(f"\n━━ {text}")
+
+    def show(self, who, text):
+        first, *rest = re.sub(r"\*\*|`", "", text).splitlines()
+        self.out(f"{who}｜{first}")
+        for line in rest:
+            self.out(f"　　{line}")
+
+    def ts(self, ago=0):
+        return f"{self.now - ago:.6f}"
+
+    def deliver(self):
+        """Send everything Agent Desk has queued for Slack. Work starts only after its receipt is posted."""
+        while self.router.deliver_one():
+            pass
+        for m in self.slack.messages:
+            if m["user"] == CFG["bot_user"] and not m.get("seen"):
+                m["seen"] = True
+                self.show("Agent Desk", m["text"])
+
+    def say(self, text, thread=None, who="你", **sender):
+        self.now += 60
+        message = self.slack.write(text, self.ts(), **sender)
+        if thread:
+            message["thread_ts"] = thread
+        self.show(who, text)
+        self.receive(message)
+        self.deliver()
+
+    def receive(self, message, event="Ev"):
+        return self.router.on_event(dict(
+            type="event_callback", team_id=CFG["team"], api_app_id=CFG["app"],
+            event_id=event + message["ts"].replace(".", ""), event=dict(message, channel=CHANNEL)))
+
+    def work(self, worker, answer):
+        """One CLI run with a prepared answer. Agent Desk builds the prompt and judges the outcome."""
+        task, _ = self.store.claim(worker, self.now)
+        self.store.prompt_for(task)
+        self.now += 12
+        self.store.finish(task, sw.Result("done", text=answer, reason="", seconds=12), self.now)
+        self.deliver()
+
+    def jobs(self):
+        with self.store.tx() as db:
+            return db.execute("SELECT count(*) FROM jobs WHERE role IS NULL").fetchone()[0]
+
+
+def play(folder, out=print):
+    d = Demo(folder, out)
+    out("離線示範：Slack 訊息和 CLI 的回答是預先寫好的。身分核對、補跑、去重、驗收判定和交接記錄由正式程式執行。")
+
+    d.title("1. 電腦關機 50 分鐘，這段時間 Slack 上有三則派工")
+    with d.store.tx() as db:
+        catchup.alive(db, d.now - 3000)
+    ask = "!task codex 寫一個 add 函式。驗收：1. 有 add 函式 2. 附一個測試"
+    old = "!task claude 整理今天早上的待辦"
+    d.slack.write(old, d.ts(2700))
+    fresh = d.slack.write(ask, d.ts(300))
+    d.slack.write("!task codex 把資料夾清空", d.ts(200), user="U0STRANGER", client_msg_id="typed-in-slack")
+    d.show("你（45 分鐘前）", old)
+    d.show("你（5 分鐘前）", ask)
+    d.show("陌生人（3 分鐘前）", "!task codex 把資料夾清空")
+
+    d.title("2. 重新連線：近的補跑，太舊的只通知，不認識的人不理會")
+    d.router.begin_catch_up().join()
+    d.deliver()
+
+    d.title("3. Slack 又把同一則訊息送來一次")
+    before = d.jobs()
+    d.receive(fresh, "EvAgain")
+    d.deliver()
+    out(f"任務數：{before} → {d.jobs()}，沒有重複執行")
+
+    d.title("4. Codex 交件，自稱附了測試。驗收的 Claude Code 說通過，但引用的依據在成果裡找不到")
+    d.work("codex", FIRST)
+    d.work("claude", CLAIMED)
+
+    d.title("5. 沿用同一份標準再做一次，這次依據對得上")
+    d.say("!task codex 請補上測試。驗收：同上", thread=fresh["ts"])
+    d.work("codex", FIXED)
+    d.work("claude", QUOTED)
+
+    d.title("6. 交給另一位助手。沒有回執就不算交接完成")
+    d.say("!handoff JOB-0003 Scout 30", thread=fresh["ts"])
+    d.now += 31 * 60
+    d.say("!handoff", thread=fresh["ts"])
+    d.say("!handoff JOB-0003 Scout 30", thread=fresh["ts"])
+    d.say("[Scout] !receipt H0002 ACK", thread=fresh["ts"], who="Scout", user="U0SCOUT", app_id="A0SCOUT",
+          bot_id="B0SCOUT", bot_profile={"app_id": "A0SCOUT"})
+    d.say("!handoff", thread=fresh["ts"])
+
+
+if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        play(tmp)

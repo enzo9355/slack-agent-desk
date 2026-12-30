@@ -1,0 +1,48 @@
+"""The demo in the README must keep running, stay offline and print what the README says."""
+import re
+import socket
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import demo
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def run():
+    lines = []
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, \
+            patch.object(socket.socket, "connect", side_effect=AssertionError("network")), \
+            patch("subprocess.Popen", side_effect=AssertionError("process")):
+        demo.play(tmp, lines.append)
+    return "\n".join(lines)
+
+
+class Demo(unittest.TestCase):
+    def test_story_is_offline_and_repeatable(self):
+        text = run()
+        self.assertEqual(text, run())
+        steps = re.split(r"\n━━ ", text)
+        self.assertEqual(len(steps), 7)
+        self.assertIn("沒有執行", steps[2])
+        self.assertNotIn("資料夾清空", steps[2])
+        self.assertIn("任務數：1 → 1", steps[3])
+        self.assertIn("🟡", steps[4])
+        self.assertNotIn("🟢", steps[4])
+        self.assertIn("所以改判「無法判斷」", steps[4])
+        self.assertIn("🟢", steps[5])
+        self.assertLess(steps[6].index("待回執（逾時）"), steps[6].index("已接手，待成果"))
+
+    def test_readme_excerpt_matches(self):
+        text = run()
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        excerpt = re.search(r"<!-- demo -->\n```text\n(.*?)```", readme, re.S)[1]
+        for line in filter(None, excerpt.splitlines()):
+            if line != "…":
+                self.assertIn(line, text)
+
+
+if __name__ == "__main__":
+    unittest.main()
