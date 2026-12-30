@@ -52,7 +52,7 @@ Agent Desk｜🟡 JOB-0002｜Claude Code｜驗收 JOB-0001：無法判斷｜完�
 
 ━━ 8. 成果寫進共用資料夾，並自動回呼原派工秘書（誰派的誰回報）
 …
-Agent Desk｜📬 MAIL-0001｜Muse 派出的工作已結束：Claude Code、Codex、Claude Code（統整） 完成（任務編號：JOB-0005、JOB-0006、JOB-0007）。換 Muse：請讀完這個討論串的成果，整理後向擁有者回報。原派工訊息：https://demo.slack.com/archives/C0DEMO/p1767577188000000
+Agent Desk｜📬 MAIL-0001｜Muse 派出的工作已結束：Claude Code、Codex、Claude Code（統整） 完成（任務編號：JOB-0005、JOB-0006、JOB-0007）。換 Muse：請讀完這個討論串的成果，整理後向擁有者回報。
 …
 回呼結案，新增任務數：2 → 2
 
