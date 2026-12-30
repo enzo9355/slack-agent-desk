@@ -262,6 +262,15 @@ Agent Desk 使用你自己安裝、登入的官方 CLI，登入資料由各 CLI 
 
 作者是 [enzo9355](https://github.com/enzo9355)。程式碼主要由 Claude Code、Codex 和 Antigravity 撰寫與補強，需求、取捨和驗收由作者負責。
 
+### Contributors
+
+完整分工與說明請見 [CONTRIBUTORS.md](CONTRIBUTORS.md)：
+
+- **enzo9355** — 作者、需求、架構取捨、安全原則與驗收
+- **Claude Code** — 初始核心服務、測試與本機 CLI 整合
+- **Codex** — 核心模組、安全檢查與自動化測試
+- **Antigravity** — 原派工回呼閉環（`callback_origin`）、`recent-activity.txt` 即時總覽、9 步離線示範、重繪 [flow.png](docs/images/flow.png)、六助手整合測試、真實環境 E2E 驗收清單與跨時區 CI 修正
+
 這是個人專案，和 Slack 官方無關，也沒有經過 Slack 審核或支持。
 
 以 [MIT 授權](LICENSE)釋出。你可以使用、修改和散布，請保留版權聲明。
