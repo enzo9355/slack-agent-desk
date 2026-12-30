@@ -1,14 +1,16 @@
 """Resident ingress through SDK listeners and real SQLite. No network, model, or CLI."""
+import importlib.util
 import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from slack_sdk.socket_mode import SocketModeClient
 import service as s
 import service_workers as sw
 from tests.helpers import BRIDGE, PILOT, LIVE as CFG, event
+
+HAVE_SDK = importlib.util.find_spec("slack_sdk") is not None
 
 BRIDGE, PILOT = BRIDGE["app"], PILOT["app"]
 ROOT = "1700000050.000100"
@@ -62,7 +64,9 @@ class Dispatch(unittest.TestCase):
         with self.store.tx() as db:
             return [tuple(row) for row in db.execute(query)]
 
+    @unittest.skipUnless(HAVE_SDK, "needs slack_sdk")
     def test_socket_replay_receipts(self):
+        from slack_sdk.socket_mode import SocketModeClient
         accepted = list(samples())
         ids = []
 

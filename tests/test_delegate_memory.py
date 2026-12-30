@@ -1,5 +1,6 @@
 """Offline: a delegate's suggestion stays pending until the owner approves it, then reaches the right prompts."""
 from dataclasses import replace
+import importlib.util
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
@@ -13,6 +14,7 @@ import service_workers as sw
 from tests.helpers import CFG, CHANNEL, FakeWeb, PILOT, RAW, SCOUT, event, from_pilot, from_scout
 
 PROJECT = "PROJ-04"
+HAVE_SDK = importlib.util.find_spec("slack_sdk") is not None
 A, B = "1700000100.000100", "1700000200.000100"
 SUGGEST = "[Scout] !remember 共同 合成摘要乙"
 OWN = "[Pilot] !remember pilot 合成摘要丙\n*已透過以下方式傳送* PilotApp"
@@ -183,6 +185,7 @@ class Proposals(Fixture):
         self.send(from_pilot, "[Pilot] !remember 共同 原文 *Sent via* PilotApp 結語")
         self.assertIn("原文 *Sent via* PilotApp 結語", self.last())
 
+    @unittest.skipUnless(HAVE_SDK, "needs slack_sdk for SlackApiError")
     def test_plain_fallback_no_markdown(self):
         from slack_sdk.errors import SlackApiError
         self.send(from_scout, SUGGEST + " [標記](https://example.org) &lt; 3")

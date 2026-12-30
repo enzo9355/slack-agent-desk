@@ -734,13 +734,18 @@ class Configuration(unittest.TestCase):
                 self.assertIn(hint, s.explain(caught.exception))
 
     def test_doctor_refuses_ids_left_from_the_example(self):
+        import sys
+        from types import SimpleNamespace
         self.addCleanup(s.check_config, RAW)
         cfg = s.load_config(ROOT / "service.example.json")
-        with patch.object(s.sw, "resolve", return_value="cli.exe"), patch("builtins.print") as said:
+        fake_sdk = {"slack_sdk": SimpleNamespace(version=SimpleNamespace(__version__="3.39.0"))} if not HAVE_SDK else {}
+        with patch.dict(sys.modules, fake_sdk), patch.object(s.sw, "resolve", return_value="cli.exe"), \
+                patch("builtins.print") as said:
             self.assertEqual(s.cmd_doctor(cfg), 1)
             self.assertIn("team、app、owner、bot_user、channels", said.call_args_list[0][0][0])
             self.assertEqual(s.cmd_doctor(config()), 0)
 
+    @unittest.skipUnless(HAVE_SDK, "needs slack_sdk")
     def test_app_token_must_belong_to_the_configured_app(self):
         app = "xapp-1-{}-1-" + "0" * 40
         web = Mock()

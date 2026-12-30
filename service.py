@@ -118,7 +118,7 @@ def check_config(raw):
         if len({tuple(d[k] for k in keys) for d in cfg["delegates"]}) != len(cfg["delegates"]):
             raise ValueError("ambiguous delegate identity")
     mem.set_delegates((d["memory_scope"], d["name"]) for d in cfg["delegates"] if d["memory_scope"])
-    for key in ("acceptance_check", "catch_up", "handoff_card", "thread_context"):
+    for key in ("acceptance_check", "catch_up", "handoff_card", "thread_context", "callback_origin"):
         if type(cfg.setdefault(key, False)) is not bool:
             raise ValueError("config " + key)
     cfg["share_folder"] = share.check_folder(cfg.get("share_folder"))
@@ -154,6 +154,21 @@ def mail_reach(by, cfg):
     """The name of the assistant that is asked by mail, or None when it is off or is the sender itself."""
     who = (cfg.get("mail_assistant") or {}).get("delegate")
     return who if who != by else None
+
+
+def callback_note(cfg, by):
+    """A Slack prompt telling the originating delegate to read the thread and report back to the owner.
+    Skipped when callback_origin is off, or when the sender is woken by mail instead."""
+    if not cfg or cfg.get("callback_origin") is not True or not by:
+        return ""
+    if by == (cfg.get("mail_assistant") or {}).get("delegate"):
+        return ""
+    delegate = next((d for d in cfg.get("delegates") or () if d["name"] == by and d["enabled"]), None)
+    if delegate is None:
+        return ""
+    who = f"<@{delegate['user']}>（{by}）" if delegate["user"] != cfg["owner"] else f"**{by}** "
+    extra = "（進度摘要已同步至共用資料夾）" if cfg.get("share_folder") else ""
+    return f"↩️ 請原派工助手 {who}讀取本串成果並向擁有者回報。{extra}"
 
 
 @lru_cache(maxsize=64)
@@ -638,6 +653,7 @@ class Store:
             db.execute(catchup.SCHEMA)
             db.execute(handoff.SCHEMA)
             db.execute(mail.SCHEMA)
+            mail.upgrade(db)
             db.execute(share.SCHEMA)
             if "handoff_id" not in {r[1] for r in db.execute("PRAGMA table_info(outbox)")}:
                 db.execute("ALTER TABLE outbox ADD COLUMN handoff_id INTEGER")
@@ -778,7 +794,14 @@ class Store:
                 mail.ask(self, db, cmd, cfg, now, others=True, awaited=named(cmd.prompt, cfg))
             if cmd.by and TASK_ID.fullmatch(created):
                 db.execute("UPDATE jobs SET delegate=? WHERE channel=? AND origin_ts=?", (cmd.by, cmd.channel, cmd.ts))
+                if not cmd.mail:
+                    self._queue_callback(db, cmd, cfg, now)
             return created
+
+    def _queue_callback(self, db, cmd, cfg, now):
+        if (cfg.get("callback_origin") is True and cmd.kind in DELEGATE_COMMANDS and cmd.by
+                and cmd.by == (cfg.get("mail_assistant") or {}).get("delegate")):
+            mail.callback(self, db, cmd, cfg, now)
 
     def _propose(self, db, cmd, delegate, project, now):
         if (delegate.get("memory_proposals") is not True or cmd.worker != delegate["memory_scope"]
@@ -965,6 +988,8 @@ class Store:
                 db.execute("UPDATE jobs SET delegate=? WHERE channel=? AND origin_ts=?", (by, channel, origin))
             if by_mail:
                 by_mail = mail.ask(self, db, cmd, cfg, now, others=True, awaited=named(text, cfg)) != "rejected"
+            elif by:
+                self._queue_callback(db, cmd, cfg, now)
             description = intent.describe(mode, assistants, chair, text, created, project, by,
                                           cfg["mail_assistant"]["delegate"] if by_mail else "")
             checker = check.waiting_for(db, created)
@@ -1094,7 +1119,7 @@ class Store:
         with self.tx() as db:
             return bool(db.execute("SELECT cancel FROM jobs WHERE task=?", (task,)).fetchone()[0])
 
-    def finish(self, task, result, now, results_dir=None):
+    def finish(self, task, result, now, results_dir=None, cfg=None):
         with self.tx() as db:
             worker, channel, thread, state, project, group, role, by = db.execute(
                 "SELECT worker,channel,thread,state,project,council,role,delegate FROM jobs WHERE task=?",
@@ -1138,6 +1163,8 @@ class Store:
             self._state(db, task, result.status, now, finished=now, reason=result.reason,
                         detail=json.dumps(result.detail, ensure_ascii=False))
             waiting = check.waiting_for(db, task) if result.status == "done" else ""
+            cb = callback_note(cfg, by) if role in (None, "chair", "check") and (role is not None or not waiting) else ""
+            note = "\n".join(filter(None, (note, cb))) or None
             # The database holds the full answer even when the optional file cannot be written.
             save_failed = False
             if result.status == "done" and results_dir:
@@ -1157,13 +1184,14 @@ class Store:
                          + ("可能涉及個別記憶。" if save_failed else "可能涉及個別記憶，結果只存於本機 results 資料夾。")
                          + (("\n" + note) if note else "")]
             elif result.status != "done" and not mem.publishable(db, task):
-                parts = [f"🔒 {task}｜{sw.NAMES[worker]}｜{STATE_ZH[result.status]}。" + mem.public_failure(result.reason)]
+                parts = [f"🔒 {task}｜{sw.NAMES[worker]}｜{STATE_ZH[result.status]}。" + mem.public_failure(result.reason)
+                         + (("\n" + cb) if cb else "")]
             if save_failed:
                 parts[-1] += "\n⚠️ 結果檔寫入失敗，完整結果已保留在本機資料庫。"
             for part in parts:
                 self._post(db, task, channel, thread, part, now)
-            council.release(self, db, now)
-            check.release(self, db, now)
+            council.release(self, db, now, cfg, callback_note)
+            check.release(self, db, now, cfg, callback_note)
 
     # outbox ---------------------------------------------------------------
     def next_message(self, now):
@@ -1235,6 +1263,8 @@ def help_text(cfg):
     if cfg.get("handoff_card") is True:
         lines.append("• `!card JOB-0001` — 產生這件任務的交接卡；在討論串裡可以只打 `!card`")
         lines.append("• `!handoff JOB-0001 助手名稱 30` — 交給另一位助手，要在 30 分鐘內回執；`!handoff` 查看本串交接和逾時")
+    if cfg.get("callback_origin") is True:
+        lines.append("• 原派工助手回呼已開啟：允許的助手派工完成後，Agent Desk 會提醒原派工者讀成果並向你回報")
     if cfg.get("mail_assistant"):
         who = cfg["mail_assistant"]["delegate"]
         lines.append(f"• `!task {who} 內容` — 寄信叫 {who} 來這串看訊息。和其他助手一起叫時，{who} 最後才回，負責統整")
@@ -1478,7 +1508,7 @@ class Service:
                         log.exception("intent %s not resolved", task)
                         self.store.finish(task, sw.Result("failed", reason="判讀後派工出錯，沒有派工"), self.clock())
                 else:
-                    self.store.finish(task, result, self.clock(), self.results_dir)
+                    self.store.finish(task, result, self.clock(), self.results_dir, self.cfg)
                 log.info("finish %s %s %.1fs", task, result.status, result.seconds)
             except Exception:
                 log.exception("worker %s error", worker)
