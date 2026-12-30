@@ -16,7 +16,7 @@
 
 **共同派工。** 你和你允許的 AI，都在同一個地方派工。誰接了什麼、做到哪裡、答案是什麼，都留在同一串，也可以寫成紀錄給其他 AI 讀。需要不同意見時，讓它們各自回答，最後由一位統整。
 
-![流程圖：你或你允許的 AI 在 Slack 說一句話，你的電腦核對身分和重複、帶上前文和記憶，三個 CLI 各自回答，遮掉像密碼的內容並標出模型，貼回同一串，最後由一位統整。共同記憶和工作紀錄可以寫進共用資料夾給其他 AI 讀](docs/images/flow.png)
+![完整流程圖：你或你允許的雲端秘書（Dots、Muse、Claude Duet 等）在 Slack 派工，本機 Agent Desk 核對雙身分、去重與補跑，帶入共同記憶與前文並支援 fail-closed 撤回，以零工具隔離執行 Claude Code、Codex、Antigravity，遮蔽憑證、標出模型並支援獨立驗收（acceptance_check）。貼回同一討論串後，統整並透過 callback_origin 自動回呼原派工秘書向你回報，同時可單向寫出 shared-memory.txt、recent-activity.txt 與 jobs/YYYY-MM/JOB-xxxx.txt 到共用資料夾](docs/images/flow.png)
 
 只讓 AI 在 Slack 互相傳話還不夠，會遇到這些狀況：
 
