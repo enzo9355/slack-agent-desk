@@ -218,12 +218,14 @@ def handover(db, n, who, where, channel, ts, awaited, spoke, kind="ask"):
     """The post that tells the last assistant who has answered and what is wanted from it."""
     if kind == "callback":
         rows = db.execute(
-            f"SELECT role,worker,state,verdict,{mem.PUBLIC} FROM jobs j "
+            f"SELECT j.task,role,worker,state,verdict,{mem.PUBLIC} FROM jobs j "
             "WHERE j.channel=? AND j.origin_ts=? AND coalesce(j.role,'')!='intent' ORDER BY j.seq",
             (channel, ts)).fetchall()
-        done_names, failed_names, verdicts, any_private = [], [], [], False
-        for role, worker, state, verdict, pub in rows:
+        done_names, failed_names, verdicts, task_ids, any_private = [], [], [], [], False
+        for task, role, worker, state, verdict, pub in rows:
             name = sw.NAMES[worker]
+            if state != "cancelled":
+                task_ids.append(task)
             if role == "check":
                 if state == "done" and verdict:
                     verdicts.append(f"驗收：{verdict}")
@@ -250,6 +252,8 @@ def handover(db, n, who, where, channel, ts, awaited, spoke, kind="ask"):
             parts.append("、".join(dict.fromkeys(failed_names)) + " 未完成")
         parts.extend(verdicts)
         summary = "，".join(parts) or "已無執行中的工作"
+        if task_ids:
+            summary += "（任務編號：" + "、".join(task_ids) + "）"
         if any_private:
             summary += "（部分成果涉及個別記憶，僅存本機）"
         return (f"📬 **{number(n)}**｜{who} 派出的工作已結束：{summary}。"

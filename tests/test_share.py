@@ -115,8 +115,38 @@ class Share(Base):
             db.execute("DELETE FROM shared")
         self.send("!task codex 以前的題目")
         self.flush(later=60)
+        self.assertIn("（目前沒有進行中的工作）", self.recent())
         self.assertIn("目前沒有工作紀錄", self.recent())
         self.assertNotIn("以前的題目", self.recent())
+
+    def test_recent_activity_tracks_active_jobs_and_unanswered_mail(self):
+        task = self.send("!task [PROJ-04] codex 正在分析架構")
+        with self.store.tx() as db:
+            db.execute("INSERT INTO mail(channel,thread,origin_ts,by,state,created,last,kind) "
+                       "VALUES('C0TEST','1700000000.000100','1700000000.000100','Pilot','pending',?,1,'callback')",
+                       (self.now,))
+        self.flush()
+        active = self.recent()
+        self.assertIn("【目前進行中】", active)
+        self.assertIn(f"- {task}｜排隊中｜Codex｜派工：擁有者｜PROJ-04", active)
+        self.assertIn("- MAIL-0001｜回呼｜來源：Pilot｜等待寄出", active)
+        self.assertIn("【最近工作紀錄】", active)
+
+        with self.store.tx() as db:
+            db.execute("UPDATE mail SET state='sent',sent=? WHERE id=1", (self.now,))
+        self.flush()
+        self.assertIn("- MAIL-0001｜回呼｜來源：Pilot｜等待回覆", self.recent())
+
+        self.store.claim("codex", self.now)
+        self.store.prompt_for(task)
+        self.store.finish(task, sw.Result("done", text="分析完成"), self.now)
+        with self.store.tx() as db:
+            db.execute("UPDATE mail SET answer='1700000001.000100' WHERE id=1")
+        self.flush()
+        done = self.recent()
+        self.assertIn("（目前沒有進行中的工作）", done)
+        self.assertNotIn("等待回覆", done)
+        self.assertIn("分析完成", done)
 
     def test_jobs_from_before_sharing_stay_private(self):
         with self.store.tx() as db:

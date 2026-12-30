@@ -1121,8 +1121,8 @@ class Store:
 
     def finish(self, task, result, now, results_dir=None, cfg=None):
         with self.tx() as db:
-            worker, channel, thread, state, project, group, role, by = db.execute(
-                "SELECT worker,channel,thread,state,project,council,role,delegate FROM jobs WHERE task=?",
+            worker, channel, thread, origin_ts, state, project, group, role, by = db.execute(
+                "SELECT worker,channel,thread,origin_ts,state,project,council,role,delegate FROM jobs WHERE task=?",
                 (task,)).fetchone()
             if state != "running":
                 return
@@ -1163,7 +1163,13 @@ class Store:
             self._state(db, task, result.status, now, finished=now, reason=result.reason,
                         detail=json.dumps(result.detail, ensure_ascii=False))
             waiting = check.waiting_for(db, task) if result.status == "done" else ""
-            cb = callback_note(cfg, by) if role in (None, "chair", "check") and (role is not None or not waiting) else ""
+            siblings_open = bool(db.execute(
+                "SELECT 1 FROM jobs WHERE channel=? AND origin_ts=? AND task!=? "
+                "AND coalesce(role,'')!='intent' AND state IN ('queued','running','held')",
+                (channel, origin_ts, task)).fetchone())
+            cb = (callback_note(cfg, by)
+                  if role in (None, "chair", "check") and not siblings_open and (role is not None or not waiting)
+                  else "")
             note = "\n".join(filter(None, (note, cb))) or None
             # The database holds the full answer even when the optional file cannot be written.
             save_failed = False

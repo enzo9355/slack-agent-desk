@@ -52,7 +52,7 @@ Agent Desk｜🟡 JOB-0002｜Claude Code｜驗收 JOB-0001：無法判斷｜完�
 
 ━━ 8. 成果寫進共用資料夾，並自動回呼原派工秘書（誰派的誰回報）
 …
-Agent Desk｜📬 MAIL-0001｜Muse 派出的工作已結束：Claude Code、Codex、Claude Code（統整） 完成。換 Muse：請讀完這個討論串的成果，整理後向擁有者回報。原派工訊息：https://demo.slack.com/archives/C0DEMO/p1767577188000000
+Agent Desk｜📬 MAIL-0001｜Muse 派出的工作已結束：Claude Code、Codex、Claude Code（統整） 完成（任務編號：JOB-0005、JOB-0006、JOB-0007）。換 Muse：請讀完這個討論串的成果，整理後向擁有者回報。原派工訊息：https://demo.slack.com/archives/C0DEMO/p1767577188000000
 …
 回呼結案，新增任務數：2 → 2
 
@@ -237,7 +237,7 @@ powershell -ExecutionPolicy RemoteSigned -File .\install.ps1
 ## 已知限制
 
 - 目前只在一台電腦上跑過。從下載到離線檢查，用全新的一份試過；還沒有用全新的 Slack App 從頭到尾裝過一次。驗收和交接的實際使用次數也還很少，主要證據是上面的測試。
-- `thread_context`、`callback_origin`、`share_folder`（含 `recent-activity.txt`）、`mail_assistant` 是最近才加的，只跑過自動測試和離線示範，還沒有接上真的 Slack、雲端硬碟和信箱。
+- `thread_context`、`callback_origin`、`share_folder`（含 `recent-activity.txt`）、`mail_assistant` 是最近才加的，只跑過自動測試和離線示範，還沒有接上真的 Slack、雲端硬碟和信箱。真實環境實測步驟已整理於 [docs/e2e-checklist.md](docs/e2e-checklist.md)。
 - 只支援 Windows，結束程式和 token 存放都用 Windows 功能。
 - 派出去的 CLI 沒有工具，不會上網、讀檔或改檔，只根據訊息內容回答，所以材料要寫進訊息。
 - 附的 Slack 設定只支援公開頻道。就算頻道裡只有你，同一個工作區的其他成員也能搜尋、查看和加入，所以最好用只有自己的工作區。私人頻道要自己加 `groups:history` 權限和 `message.groups` 事件。

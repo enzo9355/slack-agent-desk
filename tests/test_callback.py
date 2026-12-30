@@ -82,7 +82,7 @@ class MailCallback(CallbackBase):
         self.assertTrue(self.mail_step())
         self.assertEqual(self.sent, [])             # first posts the handover summary
         body = self.bodies()[-1]
-        self.assertIn("📬 **MAIL-0001**｜Pilot 派出的工作已結束：Codex 完成。", body)
+        self.assertIn("📬 **MAIL-0001**｜Pilot 派出的工作已結束：Codex 完成（任務編號：JOB-0001）。", body)
         self.assertIn("換 Pilot：請讀完這個討論串的成果，整理後向擁有者回報", body)
         self.deliver()
         self.assertTrue(self.mail_step())
@@ -102,7 +102,7 @@ class MailCallback(CallbackBase):
         self.deliver()
         self.assertTrue(self.mail_step())
         body = self.bodies()[-1]
-        self.assertIn("Claude Code、Codex、Claude Code（統整） 完成", body)
+        self.assertIn("Claude Code、Codex、Claude Code（統整） 完成（任務編號：JOB-0001、JOB-0002、JOB-0003）", body)
         self.deliver()
         self.assertTrue(self.mail_step())
         self.assertEqual(len(self.sent), 1)
@@ -201,6 +201,15 @@ class SlackCallback(CallbackBase):
         body = self.bodies()[-1]
         self.assertIn("↩️ 請原派工助手 <@U0SCOUT>（Scout）", body)
         self.assertNotIn("內部細節SECRET", body)
+
+    def test_multi_worker_slack_delegate_callbacks_only_once(self):
+        self.send_as(from_scout("[Scout] 請 Codex 和 Antigravity 檢查這段設定"))
+        self.run_job("codex", "Codex 完成")
+        self.assertNotIn("請原派工助手", self.bodies()[-1])
+        self.run_job("antigravity", "Antigravity 完成")
+        callbacks = [b for b in self.bodies() if "請原派工助手" in b]
+        self.assertEqual(len(callbacks), 1)
+        self.assertIn("↩️ 請原派工助手 <@U0SCOUT>（Scout）讀取本串成果並向擁有者回報。", callbacks[0])
 
     def test_old_mail_schema_upgrades_cleanly(self):
         old_db = self.root / "legacy.sqlite"
