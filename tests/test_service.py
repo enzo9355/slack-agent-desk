@@ -935,6 +935,8 @@ class ModelName(unittest.TestCase):
         log = "題目\nERROR: You\u2019ve hit your usage limit. Upgrade to Pro (https://x), or try again at 5:15 AM.\n".encode()
         self.assertEqual(sw.failure("codex", 1, b"", stderr=log), "Codex 的額度用完了，5:15 AM 之後才能再用")
         self.assertEqual(sw.failure("codex", 1, b"", stderr=log.replace(b"5:15 AM", b"<b>later")), "Codex 的額度用完了，要等額度恢復")
+        credits = b"ERROR: Your workspace is out of credits. Add credits to continue.\n"
+        self.assertEqual(sw.failure("codex", 1, b"", stderr=credits), "Codex 的額度用完了，要等額度恢復")
         self.assertEqual(sw.failure("codex", 1, b"", stderr=b"other"), "CLI 結束碼 1")
 
 

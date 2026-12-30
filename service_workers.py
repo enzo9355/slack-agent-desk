@@ -216,7 +216,8 @@ SIGNED_OUT = re.compile(r"\s*(?:failed to authenticate|not logged in|oauth (?:to
 
 
 # Codex ends its log with this line when the plan's allowance is used up. Only a plain clock time is repeated.
-OUT_OF_QUOTA = re.compile(r"^ERROR: You.{1,3}ve hit your usage limit\b(?:.*try again at (\d{1,2}:\d{2} [AP]M))?", re.M)
+OUT_OF_QUOTA = re.compile(r"^ERROR: You(?:.{1,3}ve hit your usage limit\b(?:.*try again at (\d{1,2}:\d{2} [AP]M))?"
+                          r"|r workspace is out of credits\b)", re.M)
 
 
 def failure(worker, code, stdout, folder=None, stderr=b""):

@@ -222,7 +222,7 @@ powershell -ExecutionPolicy RemoteSigned -File .\install.ps1
 ## 已知限制
 
 - 目前只在一台電腦上跑過。從下載到離線檢查，用全新的一份試過；還沒有用全新的 Slack App 從頭到尾裝過一次。驗收和交接的實際使用次數也還很少，主要證據是上面的測試。
-- `thread_context`、`share_folder`、`mail_assistant` 是最近才加的，只跑過自動測試，還沒有接上真的 Slack、雲端硬碟和信箱。
+- `thread_context`、`share_folder`、`mail_assistant` 是最近才加的。跑過自動測試，也接上模擬的 Slack、用真的 CLI 走過完整流程，還沒有接上真的 Slack、雲端硬碟和信箱。
 - 只支援 Windows，結束程式和 token 存放都用 Windows 功能。
 - 派出去的 CLI 沒有工具，不會上網、讀檔或改檔，只根據訊息內容回答，所以材料要寫進訊息。
 - 附的 Slack 設定只支援公開頻道。就算頻道裡只有你，同一個工作區的其他成員也能搜尋、查看和加入，所以最好用只有自己的工作區。私人頻道要自己加 `groups:history` 權限和 `message.groups` 事件。
@@ -264,7 +264,7 @@ You say something in Slack. Claude Code, Codex and Antigravity on your own Windo
 - **Safety:** allow-listed senders, hourly limits, de-duplication by Slack message, no automatic re-run, a persistent emergency stop, CLIs started with no tools or in a read-only sandbox, a minimal child environment, and redaction of common token formats.
 - **Memory:** shared, per-project and per-assistant notes. Assistants can only suggest; the owner approves.
 - **Shared context (opt-in):** jobs can read the rest of the Slack thread; approved shared memories and one text file per job can be written to a folder in your cloud drive for assistants that cannot see this computer.
-- **Asking an assistant that ignores Slack (opt-in):** a send-only script in your own Google account mails it a link. Asked together with others, it answers last and sums up. These opt-ins are recent and have only been covered by automated tests so far.
+- **Asking an assistant that ignores Slack (opt-in):** a send-only script in your own Google account mails it a link. Asked together with others, it answers last and sums up. These opt-ins are recent: covered by automated tests and one full run with real CLIs against a simulated Slack, not yet with a real Slack, drive or mailbox.
 - **Limits:** Windows only, public channels by default, Traditional Chinese interface, and the CLIs cannot browse, read or edit files.
 - **Terms:** the service starts the official CLIs you installed and signed in to. It never reads their login tokens. No vendor has reviewed or approved this project, so check each vendor's terms yourself. It is not created by, affiliated with, or supported by Slack Technologies, LLC.
 - **Authorship:** most of the code was written by AI assistants (Claude Code and Codex) under the author's direction and review.
