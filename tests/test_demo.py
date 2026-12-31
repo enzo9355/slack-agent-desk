@@ -25,7 +25,7 @@ class Demo(unittest.TestCase):
         text = run()
         self.assertEqual(text, run())
         steps = re.split(r"\n━━ ", text)
-        self.assertEqual(len(steps), 7)
+        self.assertEqual(len(steps), 10)
         self.assertIn("沒有執行", steps[2])
         self.assertNotIn("資料夾清空", steps[2])
         self.assertIn("任務數：1 → 1", steps[3])
@@ -34,6 +34,14 @@ class Demo(unittest.TestCase):
         self.assertIn("所以改判「無法判斷」", steps[4])
         self.assertIn("🟢", steps[5])
         self.assertLess(steps[6].index("待回執（逾時）"), steps[6].index("已接手，待成果"))
+        self.assertIn("M0001", steps[7])
+        self.assertIn("Muse", steps[7])
+        self.assertIn("recent-activity.txt", steps[8])
+        self.assertIn("MAIL-0001", steps[8])
+        self.assertIn("新增任務數：2 → 2", steps[8])
+        self.assertIn("M0001 仍在 shared-memory.txt：False", steps[9])
+        self.assertIn("引用 M0001 的統整答案仍在 recent-activity.txt：False", steps[9])
+        self.assertIn("引用 M0001 的統整答案仍在 JOB-0007.txt：False", steps[9])
 
     def test_readme_excerpt_matches(self):
         text = run()

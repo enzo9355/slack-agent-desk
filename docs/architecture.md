@@ -51,8 +51,8 @@ stateDiagram-v2
 | `outbox` | 要貼到 Slack 的訊息。貼出去前先記錄；不確定有沒有貼成功時，先回 Slack 查 |
 | `memories`、`proposals`、`job_memory` | 記憶、待確認的提議、哪件工作用過哪則記憶 |
 | `handoffs` | 交接編號、收件者、期限、回執 |
-| `mail` | 寄信叫人的編號、在等誰、寄出和回覆的時間。不存訊息內容 |
-| `shared` | 共用資料夾裡每個檔案上次寫入時的狀態 |
+| `mail` | 寄信叫人與原派工回呼（`kind`: `ask`／`callback`）的編號、在等誰、寄出和回覆的時間。不存訊息內容 |
+| `shared` | 共用資料夾裡 `shared-memory.txt`、`recent-activity.txt` 和每件工作檔上次寫入時的狀態 |
 | `catchup`、`heartbeat`、`socket_session` | 最後在線時間和連線狀態 |
 
 `job_memory` 是撤回記憶的依據：某則記憶停用後，用過它的答案不再帶進後面的工作，還沒貼出的也會攔下。
@@ -77,5 +77,5 @@ stateDiagram-v2
 | `service_card.py`、`service_handoff.py` | 交接卡、交接回執 |
 | `service_thread.py` | 讀同一個討論串的其他訊息 |
 | `service_mail.py`、`mail_setup.py` | 寄信叫不會看 Slack 的助手，以及一次性的設定 |
-| `service_share.py` | 把共同記憶和工作紀錄寫成檔案 |
+| `service_share.py` | 把共同記憶、最近工作總覽（`recent-activity.txt`）和工作紀錄寫成檔案 |
 | `vault.py`、`slack_session.py` | 保管 token、Slack 連線紀錄 |

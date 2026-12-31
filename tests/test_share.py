@@ -24,6 +24,9 @@ class Share(Base):
     def memory(self):
         return (self.folder / "shared-memory.txt").read_text(encoding="utf-8")
 
+    def recent(self):
+        return (self.folder / "recent-activity.txt").read_text(encoding="utf-8")
+
     def job(self, task):
         return next(self.folder.glob(f"jobs/*/{task}.txt")).read_text(encoding="utf-8")
 
@@ -46,16 +49,19 @@ class Share(Base):
 
     def test_job_is_written_on_receipt_and_again_with_its_result(self):
         task = self.send("!task codex 解釋這段程式")
-        self.assertEqual(self.flush(), 1)
+        self.assertEqual(self.flush(), 2)           # recent-activity.txt + JOB-xxxx.txt
         self.assertIn("完成後會補在這裡", self.job(task))
+        self.assertIn(f"{task}｜排隊中", self.recent())
         self.store.claim("codex", self.now)
         self.store.prompt_for(task)
         self.flush()
         self.store.finish(task, sw.Result("done", text="答案 xoxb-123456789012-abcdefgh"), self.now)
-        self.assertEqual(self.flush(), 1)
+        self.assertEqual(self.flush(), 2)
         text = self.job(task)
         for part in ("狀態：完成", "助手：Codex", "派工：擁有者", "解釋這段程式", "答案 [已遮蔽]"):
             self.assertIn(part, text)
+        self.assertIn("答案 [已遮蔽]", self.recent())
+        self.assertNotIn("xoxb-123456789012", self.recent())
         self.assertEqual(self.flush(), 0)
         self.assertEqual(list(self.folder.rglob("*.tmp")), [])
 
@@ -68,6 +74,8 @@ class Share(Base):
         self.flush()
         self.assertIn("只存在擁有者的電腦", self.job(task))
         self.assertNotIn("私人偏好的答案", self.job(task))
+        self.assertIn("只存在擁有者的電腦", self.recent())
+        self.assertNotIn("私人偏好的答案", self.recent())
 
     def test_forgotten_memory_takes_the_answer_back(self):
         self.send("!remember global 規則甲")
@@ -77,9 +85,68 @@ class Share(Base):
         self.store.finish(task, sw.Result("done", text="照規則甲的答案"), self.now)
         self.flush()
         self.assertIn("照規則甲的答案", self.job(task))
+        self.assertIn("照規則甲的答案", self.recent())
         self.send("!forget M0001")
         self.flush()
         self.assertNotIn("照規則甲的答案", self.job(task))
+        self.assertNotIn("照規則甲的答案", self.recent())
+
+    def test_recent_activity_order_cap_and_fields(self):
+        self.assertIn("目前沒有工作紀錄", self.recent())
+        for i in range(23):
+            t = self.send(f"!task [PROJ-04] codex 第 {i + 1} 題")
+            self.store.claim("codex", self.now)
+            self.store.prompt_for(t)
+            self.store.finish(t, sw.Result("done", text=f"第 {i + 1} 題成果"), self.now)
+        self.flush()
+        text = self.recent()
+        entries = [line for line in text.splitlines() if line.startswith("- JOB-")]
+        self.assertEqual(len(entries), share.RECENT_LIMIT)
+        self.assertTrue(entries[0].startswith("- JOB-0023｜"))
+        self.assertTrue(entries[-1].startswith("- JOB-0004｜"))
+        self.assertIn("PROJ-04", entries[0])
+        self.assertIn("派工：擁有者", entries[0])
+        self.assertIn("檔案：jobs/", text)
+        self.assertIn("JOB-0023.txt", text)
+        self.assertNotIn("JOB-0001", text)
+
+    def test_recent_activity_excludes_jobs_before_since(self):
+        with self.store.tx() as db:
+            db.execute("DELETE FROM shared")
+        self.send("!task codex 以前的題目")
+        self.flush(later=60)
+        self.assertIn("（目前沒有進行中的工作）", self.recent())
+        self.assertIn("目前沒有工作紀錄", self.recent())
+        self.assertNotIn("以前的題目", self.recent())
+
+    def test_recent_activity_tracks_active_jobs_and_unanswered_mail(self):
+        task = self.send("!task [PROJ-04] codex 正在分析架構")
+        with self.store.tx() as db:
+            db.execute("INSERT INTO mail(channel,thread,origin_ts,by,state,created,last,kind) "
+                       "VALUES('C0TEST','1700000000.000100','1700000000.000100','Pilot','pending',?,1,'callback')",
+                       (self.now,))
+        self.flush()
+        active = self.recent()
+        self.assertIn("【目前進行中】", active)
+        self.assertIn(f"- {task}｜排隊中｜Codex｜派工：擁有者｜PROJ-04", active)
+        self.assertIn("- MAIL-0001｜回呼｜來源：Pilot｜等待寄出", active)
+        self.assertIn("【最近工作紀錄】", active)
+
+        with self.store.tx() as db:
+            db.execute("UPDATE mail SET state='sent',sent=? WHERE id=1", (self.now,))
+        self.flush()
+        self.assertIn("- MAIL-0001｜回呼｜來源：Pilot｜等待回覆", self.recent())
+
+        self.store.claim("codex", self.now)
+        self.store.prompt_for(task)
+        self.store.finish(task, sw.Result("done", text="分析完成"), self.now)
+        with self.store.tx() as db:
+            db.execute("UPDATE mail SET answer='1700000001.000100' WHERE id=1")
+        self.flush()
+        done = self.recent()
+        self.assertIn("（目前沒有進行中的工作）", done)
+        self.assertNotIn("等待回覆", done)
+        self.assertIn("分析完成", done)
 
     def test_jobs_from_before_sharing_stay_private(self):
         with self.store.tx() as db:
@@ -97,7 +164,7 @@ class Share(Base):
         with patch.object(share.os, "replace", side_effect=PermissionError):
             with self.assertRaises(PermissionError):
                 self.flush()
-        self.assertEqual(self.flush(), 1)
+        self.assertEqual(self.flush(), 2)
 
     def test_loop_reports_a_problem_without_details(self):
         cfg = config(share_folder=str(self.root / "not-mounted"))

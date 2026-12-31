@@ -14,13 +14,20 @@ from pathlib import Path
 
 import service as s
 import service_catchup as catchup
+import service_mail as mail
+import service_share as share
 import service_workers as sw
 
 OWNER, CHANNEL = "U0OWNER", "C0DEMO"
 CFG = s.check_config(dict(
     team="T0DEMO", app="A0ROUTER", owner=OWNER, bot_user="U0ROUTER", channels=[CHANNEL], ack_on_accept=True,
-    acceptance_check=True, catch_up=True, handoff_card=True,
-    delegates=[dict(name="Scout", user="U0SCOUT", app="A0SCOUT", enabled=True, per_hour=6)],
+    acceptance_check=True, catch_up=True, handoff_card=True, callback_origin=True,
+    mail_assistant=dict(delegate="Muse", address="muse@example.com", slack_site="https://demo.slack.com"),
+    delegates=[
+        dict(name="Scout", user="U0SCOUT", app="A0SCOUT", enabled=True, per_hour=6),
+        dict(name="Muse", user=OWNER, app="A0MUSE", enabled=True, per_hour=6,
+             direct_requests=True, memory_scope="muse", memory_proposals=True),
+    ],
     profiles={w: {"launcher": rf"C:\demo\{w}.exe"} for w in ("claude", "codex")}))
 
 FIRST = "def add(a, b):\n    return a + b\n\n已附測試，全部通過。"
@@ -58,9 +65,12 @@ class Demo:
         # A fixed local morning, so that every run prints the same text.
         self.now = time.mktime((2026, 1, 5, 9, 0, 0, 0, 0, -1))
         self.out = out
+        self.shared = Path(folder) / "shared"
+        self.shared.mkdir(exist_ok=True)
+        self.cfg = dict(CFG, share_folder=str(self.shared))
         self.slack = PretendSlack(lambda: self.now)
         self.store = s.Store(Path(folder) / "demo.sqlite")
-        self.router = s.Service(CFG, self.store, None, self.slack, Path(folder) / "stop.request",
+        self.router = s.Service(self.cfg, self.store, None, self.slack, Path(folder) / "stop.request",
                                 clock=lambda: self.now)
 
     def title(self, text):
@@ -103,8 +113,11 @@ class Demo:
         task, _ = self.store.claim(worker, self.now)
         self.store.prompt_for(task)
         self.now += 12
-        self.store.finish(task, sw.Result("done", text=answer, reason="", seconds=12), self.now)
+        self.store.finish(task, sw.Result("done", text=answer, reason="", seconds=12), self.now, cfg=self.cfg)
         self.deliver()
+
+    def flush_share(self):
+        return share.flush(self.store, self.shared, self.now)
 
     def jobs(self):
         with self.store.tx() as db:
@@ -154,6 +167,45 @@ def play(folder, out=print):
     d.say("[Scout] !receipt H0002 ACK", thread=fresh["ts"], who="Scout", user="U0SCOUT", app_id="A0SCOUT",
           bot_id="B0SCOUT", bot_profile={"app_id": "A0SCOUT"})
     d.say("!handoff", thread=fresh["ts"])
+
+    d.title("7. 共同記憶＋雲端秘書派工給本機多位助手討論")
+    d.flush_share()
+    d.say("!remember [PROJ-04] 共同 報表一律用公制單位")
+    d.flush_share()
+    shared_mem = (d.shared / "shared-memory.txt").read_text(encoding="utf-8")
+    out("共用資料夾 shared-memory.txt 已寫入：" + next(l for l in shared_mem.splitlines() if "M0001" in l))
+    d.say("[Muse] !council [PROJ-04] claude codex 評估這份架構方案", who="Muse", user=OWNER, app_id="A0MUSE")
+    muse_thread = d.ts()
+    d.work("claude", "方案 A 可行，輸出報表請用公制單位（例如 ms、MB）。")
+    d.work("codex", "同意方案 A，但請先補齊離線重試的邊界條件。")
+    d.work("claude", "1. 共識：採用方案 A，報表用公制單位。\n2. 分歧：無重大分歧。\n3. 建議：先補離線重試再上線。")
+
+    d.title("8. 成果寫進共用資料夾，並自動回呼原派工秘書（誰派的誰回報）")
+    d.flush_share()
+    recent = (d.shared / "recent-activity.txt").read_text(encoding="utf-8")
+    out("共用資料夾 recent-activity.txt（最新 2 筆）：")
+    for line in [l for l in recent.splitlines() if l.startswith("- ")][:2]:
+        out("　　" + line)
+    sent_mail = []
+    mail.step(d.store, d.cfg, d.now, lambda n, link: (sent_mail.append((n, link)), ("sent", None))[1])
+    d.deliver()
+    mail.step(d.store, d.cfg, d.now, lambda n, link: (sent_mail.append((n, link)), ("sent", None))[1])
+    d.deliver()
+    out(f"已寄出回呼信：{mail.number(sent_mail[0][0])} → Muse（連結：{sent_mail[0][1]}）")
+    before = d.jobs()
+    d.say("[Muse] MAIL-0001｜已讀完本機討論與統整，向你回報結論：建議採用公制單位並先做方案 A。",
+          thread=muse_thread, who="Muse", user=OWNER, app_id="A0MUSE")
+    out(f"回呼結案，新增任務數：{before} → {d.jobs()}")
+
+    d.title("9. 撤回一則記憶，共用資料夾的舊成果自動收回")
+    d.say("!forget [PROJ-04] M0001", thread=muse_thread)
+    d.flush_share()
+    after_mem = (d.shared / "shared-memory.txt").read_text(encoding="utf-8")
+    after_recent = (d.shared / "recent-activity.txt").read_text(encoding="utf-8")
+    job_file = next(d.shared.glob("jobs/*/JOB-0007.txt")).read_text(encoding="utf-8")
+    out(f"M0001 仍在 shared-memory.txt：{('M0001' in after_mem)}")
+    out(f"引用 M0001 的統整答案仍在 recent-activity.txt：{('採用方案 A' in after_recent)}")
+    out(f"引用 M0001 的統整答案仍在 JOB-0007.txt：{('採用方案 A' in job_file)}")
 
 
 if __name__ == "__main__":

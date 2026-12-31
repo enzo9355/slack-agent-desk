@@ -10,13 +10,13 @@
 
 ## 這個專案的想法
 
-同時用好幾個 AI 的時候，每一個都只知道自己那邊的事。換一個接手，就要把前面講過的再貼一次，還要自己記住誰做到哪裡。這個專案想做兩件事：
+這個專案是一個**安全優先、工具隔離的跨 AI 共同記憶與審議派工中樞**（純文字進、純文字出，刻意不讓派出去的 CLI 直接改檔或上網，詳見 [docs/decisions.md](docs/decisions.md)）。同時用好幾個 AI 的時候，每一個都只知道自己那邊的事。換一個接手，就要把前面講過的再貼一次，還要自己記住誰做到哪裡。這個專案想做兩件事：
 
 **共同記憶。** 一件事你確認過一次，電腦上的三個 AI 開工前都會先讀到，雲端的 AI 可以到共用資料夾讀同一份。AI 可以提議要記什麼，存不存由你決定。只跟某一個 AI 有關的，可以只給它。
 
 **共同派工。** 你和你允許的 AI，都在同一個地方派工。誰接了什麼、做到哪裡、答案是什麼，都留在同一串，也可以寫成紀錄給其他 AI 讀。需要不同意見時，讓它們各自回答，最後由一位統整。
 
-![流程圖：你或你允許的 AI 在 Slack 說一句話，你的電腦核對身分和重複、帶上前文和記憶，三個 CLI 各自回答，遮掉像密碼的內容並標出模型，貼回同一串，最後由一位統整。共同記憶和工作紀錄可以寫進共用資料夾給其他 AI 讀](docs/images/flow.png)
+![完整流程圖：你或你允許的雲端秘書（Dots、Muse、Claude Duet 等）在 Slack 派工，本機 Agent Desk 核對雙身分、去重與補跑，帶入共同記憶與前文並支援 fail-closed 撤回，以零工具隔離執行 Claude Code、Codex、Antigravity，遮蔽憑證、標出模型並支援獨立驗收（acceptance_check）。貼回同一討論串後，統整並透過 callback_origin 自動回呼原派工秘書向你回報，同時可單向寫出 shared-memory.txt、recent-activity.txt 與 jobs/YYYY-MM/JOB-xxxx.txt 到共用資料夾](docs/images/flow.png)
 
 只讓 AI 在 Slack 互相傳話還不夠，會遇到這些狀況：
 
@@ -49,6 +49,18 @@ Agent Desk｜收到，JOB-0001 派給 Codex（前面還有 0 件）。完成後�
 ━━ 4. Codex 交件，自稱附了測試。驗收的 Claude Code 說通過，但引用的依據在成果裡找不到
 …
 Agent Desk｜🟡 JOB-0002｜Claude Code｜驗收 JOB-0001：無法判斷｜完成（12 秒）
+
+━━ 8. 成果寫進共用資料夾，並自動回呼原派工秘書（誰派的誰回報）
+…
+Agent Desk｜📬 MAIL-0001｜Muse 派出的工作已結束：Claude Code、Codex、Claude Code（統整） 完成（任務編號：JOB-0005、JOB-0006、JOB-0007）。換 Muse：請讀完這個討論串的成果，整理後向擁有者回報。
+…
+回呼結案，新增任務數：2 → 2
+
+━━ 9. 撤回一則記憶，共用資料夾的舊成果自動收回
+…
+M0001 仍在 shared-memory.txt：False
+引用 M0001 的統整答案仍在 recent-activity.txt：False
+引用 M0001 的統整答案仍在 JOB-0007.txt：False
 ```
 
 三個 CLI 都是選用的，裝一個就能跑。狀態變化、資料表和同時執行的規則，寫在 [docs/architecture.md](docs/architecture.md)。
@@ -75,7 +87,8 @@ Agent Desk｜🟡 JOB-0002｜Claude Code｜驗收 JOB-0001：無法判斷｜完�
 | `catch_up` | 重新連線後，補跑離線時最近 30 分鐘的派工，更早的只通知。緊急停止期間的一律不跑 |
 | `handoff_card` | `!card JOB-0001` 產生交接卡；`!handoff JOB-0001 Scout 30` 交給另一位助手，30 分鐘內沒有回執就顯示逾時 |
 | `thread_context` | 助手看得到同一串裡你和其他 AI 說過的話，不用重貼。在討論串裡只打 `codex claude`，就是叫他們看完這串再回答 |
-| `share_folder` | 把共同記憶和每件工作的紀錄寫成文字檔，見下一節 |
+| `callback_origin` | 允許的助手派出的工作全部結束後（含討論統整與獨立驗收），自動通知原本派工的那一位回來讀取並向你回報 |
+| `share_folder` | 把共同記憶、最近工作總覽（`recent-activity.txt`）和每件工作的紀錄寫成文字檔，見下一節 |
 | `mail_assistant` | 寄信叫不會看 Slack 的 AI，見下一節 |
 
 ## 讓其他 AI 也知道進度
@@ -85,12 +98,14 @@ Claude Code、Codex、Antigravity 在同一台電腦上，共用同一份記憶�
 **共用資料夾。** `share_folder` 填一個已經存在的資料夾，例如 Google Drive 電腦版裡的資料夾，再請你的 AI 去那裡讀：
 
 - `shared-memory.txt`：你用 `!remember` 存給大家的記憶。某位助手專屬的、看起來像聯絡資料的，都不會寫進去。
+- `recent-activity.txt`：最近 20 件工作的總覽（由新到舊），含編號、狀態、派工人、專案、驗收結論、摘要與檔案路徑。雲端秘書讀一個檔案就能掌握進度。
 - `jobs/2026-12/JOB-0001.txt`：每件工作一份，接到時寫題目，做完補上答案。用到專屬記憶的答案只寫「存在擁有者的電腦」。
 
 這些檔案只寫不讀，改了也不會改到記憶。上傳由雲端硬碟的程式負責，Agent Desk 不知道傳上去了沒有。
 
-**寄信叫人。** 有些 AI 看不到 Slack 通知，但會處理你寄給它的信，例如 Muse。設好 `mail_assistant` 之後，在 Slack 說「叫 Muse 看這版」，它就會收到一封信，裡面有那則訊息的連結，再自己回到同一串。
+**寄信叫人與原派工回呼。** 有些 AI 看不到 Slack 通知，但會處理你寄給它的信，例如 Muse。設好 `mail_assistant` 之後，在 Slack 說「叫 Muse 看這版」，它就會收到一封信，裡面有那則訊息的連結，再自己回到同一串。
 和其他助手一起叫的時候，會等大家都回完才寄，由它最後統整。叫不到就改由電腦上的助手統整。
+如果同時打開 `callback_origin`，當這位助手自己派工作給本機、且所有工作（含統整與驗收）都完成後，也會自動寄出回呼信通知它回來整理並向你回報；其他監聽 Slack 的助手則會在最終回覆附上回呼提示（誰派的就通知誰，避免誤 ping 或打擾其他人）。
 
 ```json
 "mail_assistant": {"delegate": "Muse", "address": "你的 AI 的收信地址", "slack_site": "https://你的工作區.slack.com"}
@@ -222,7 +237,7 @@ powershell -ExecutionPolicy RemoteSigned -File .\install.ps1
 ## 已知限制
 
 - 目前只在一台電腦上跑過。從下載到離線檢查，用全新的一份試過；還沒有用全新的 Slack App 從頭到尾裝過一次。驗收和交接的實際使用次數也還很少，主要證據是上面的測試。
-- `thread_context`、`share_folder`、`mail_assistant` 是最近才加的。跑過自動測試，也接上模擬的 Slack、用真的 CLI 走過完整流程，還沒有接上真的 Slack、雲端硬碟和信箱。
+- `thread_context`、`share_folder`、`mail_assistant` 已跑過自動測試，也接上模擬的 Slack、用真的 CLI 走過完整流程；新增的 `callback_origin` 與 `recent-activity.txt` 目前已由自動測試與離線示範涵蓋。各項選用功能尚未接上真的 Slack、雲端硬碟和信箱，實測步驟見 [docs/e2e-checklist.md](docs/e2e-checklist.md)。
 - 只支援 Windows，結束程式和 token 存放都用 Windows 功能。
 - 派出去的 CLI 沒有工具，不會上網、讀檔或改檔，只根據訊息內容回答，所以材料要寫進訊息。
 - 附的 Slack 設定只支援公開頻道。就算頻道裡只有你，同一個工作區的其他成員也能搜尋、查看和加入，所以最好用只有自己的工作區。私人頻道要自己加 `groups:history` 權限和 `message.groups` 事件。
@@ -245,7 +260,16 @@ Agent Desk 使用你自己安裝、登入的官方 CLI，登入資料由各 CLI 
 
 ## 關於這個專案
 
-作者是 [enzo9355](https://github.com/enzo9355)。程式碼主要由 Claude Code 和 Codex 撰寫，需求、取捨和驗收由作者負責。
+作者是 [enzo9355](https://github.com/enzo9355)。程式碼主要由 Claude Code、Codex 和 Antigravity 撰寫與補強，需求、取捨和驗收由作者負責。
+
+### Contributors
+
+完整分工與說明請見 [CONTRIBUTORS.md](CONTRIBUTORS.md)：
+
+- **enzo9355** — 作者、需求、架構取捨、安全原則與驗收
+- **Claude Code** — 初始核心服務、測試與本機 CLI 整合
+- **Codex** — 核心模組、安全檢查與自動化測試
+- **Antigravity** — 原派工回呼閉環（`callback_origin`）、`recent-activity.txt` 即時總覽、9 步離線示範、重繪 [flow.png](docs/images/flow.png)、六助手整合測試、真實環境 E2E 驗收清單與跨時區 CI 修正
 
 這是個人專案，和 Slack 官方無關，也沒有經過 Slack 審核或支持。
 
@@ -263,9 +287,9 @@ You say something in Slack. Claude Code, Codex and Antigravity on your own Windo
 - **Checks and handoffs (opt-in):** a second assistant checks a result against criteria fixed at dispatch, and the service downgrades a "pass" whose quoted evidence is not in the result. Requests missed while offline are picked up if recent, reported if old. Handoffs stay open until the named assistant sends a numbered receipt.
 - **Safety:** allow-listed senders, hourly limits, de-duplication by Slack message, no automatic re-run, a persistent emergency stop, CLIs started with no tools or in a read-only sandbox, a minimal child environment, and redaction of common token formats.
 - **Memory:** shared, per-project and per-assistant notes. Assistants can only suggest; the owner approves.
-- **Shared context (opt-in):** jobs can read the rest of the Slack thread; approved shared memories and one text file per job can be written to a folder in your cloud drive for assistants that cannot see this computer.
-- **Asking an assistant that ignores Slack (opt-in):** a send-only script in your own Google account mails it a link. Asked together with others, it answers last and sums up. These opt-ins are recent: covered by automated tests and one full run with real CLIs against a simulated Slack, not yet with a real Slack, drive or mailbox.
-- **Limits:** Windows only, public channels by default, Traditional Chinese interface, and the CLIs cannot browse, read or edit files.
+- **Shared context (opt-in):** jobs can read the rest of the Slack thread; approved shared memories, a `recent-activity.txt` digest of the latest 20 jobs, and one text file per job can be written to a folder in your cloud drive for assistants that cannot see this computer.
+- **Originating-secretary callback & mail wakeup (opt-in):** a send-only script in your own Google account mails an assistant that ignores Slack; asked together with others, it answers last and sums up. With `callback_origin`, once a delegate's dispatched work ends (including council synthesis and acceptance checks), Agent Desk notifies that originating delegate to read the result and report back to the owner. `thread_context`, `share_folder`, and `mail_assistant` are covered by automated tests and one full run with real CLIs against a simulated Slack; `callback_origin` and `recent-activity.txt` are covered by automated tests and `demo.py`, not yet with a real Slack, drive or mailbox.
+- **Limits:** Windows only, public channels by default, Traditional Chinese interface, and the CLIs intentionally run tool-less (text-in/text-out deliberation and review desk; they cannot browse, read or edit files).
 - **Terms:** the service starts the official CLIs you installed and signed in to. It never reads their login tokens. No vendor has reviewed or approved this project, so check each vendor's terms yourself. It is not created by, affiliated with, or supported by Slack Technologies, LLC.
-- **Authorship:** most of the code was written by AI assistants (Claude Code and Codex) under the author's direction and review.
+- **Authorship:** most of the code was written and refined by AI assistants (Claude Code, Codex and Antigravity) under the author's direction and review.
 - **License:** [MIT](LICENSE), © 2026 enzo9355.

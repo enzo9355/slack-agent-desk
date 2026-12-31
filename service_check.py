@@ -122,10 +122,10 @@ def waiting_for(db, task):
     return sw.NAMES[row[0]] if row else ""
 
 
-def release(store, db, now):
+def release(store, db, now, cfg=None, callback=None):
     """Queue or close every held check whose task has ended."""
-    for check, channel, thread, state, answer, shareable, source in db.execute(
-            "SELECT c.task,c.channel,c.thread,t.state,t.answer,t.shareable,t.task FROM jobs c "
+    for check, channel, thread, by, state, answer, shareable, source in db.execute(
+            "SELECT c.task,c.channel,c.thread,c.delegate,t.state,t.answer,t.shareable,t.task FROM jobs c "
             "LEFT JOIN jobs t ON t.task=c.checks WHERE c.role='check' AND c.state='held'").fetchall():
         if state in ("queued", "running", "held"):
             continue
@@ -133,8 +133,10 @@ def release(store, db, now):
             store._state(db, check, "cancelled", now, finished=now, reason="原任務沒有可驗收的結果")
         elif shareable != 1:
             store._state(db, check, "failed", now, finished=now, reason="結果用到個別記憶，不交給別家助手")
+            cb = callback(cfg, by) if callback and cfg and by else ""
+            tail = f"\n{cb}" if cb else ""
             store._post(db, check, channel, thread,
-                        f"🟡 **{check}**｜{source} 沒有驗收：結果用到個別記憶，依規定不交給別家助手。請自己核對。", now)
+                        f"🟡 **{check}**｜{source} 沒有驗收：結果用到個別記憶，依規定不交給別家助手。請自己核對。{tail}", now)
         else:
             store._state(db, check, "queued", now)
 

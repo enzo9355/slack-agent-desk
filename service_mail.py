@@ -19,6 +19,7 @@ import urllib.error
 import urllib.request
 
 import service_council as council
+import service_memory as mem
 import service_workers as sw
 import vault
 
@@ -35,13 +36,23 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS mail(id INTEGER PRIMARY KEY AUTOINCREMENT
     thread TEXT NOT NULL, origin_ts TEXT NOT NULL, by TEXT NOT NULL, state TEXT NOT NULL, created REAL NOT NULL,
     last INTEGER NOT NULL DEFAULT 0, awaited TEXT NOT NULL DEFAULT '', heard TEXT NOT NULL DEFAULT '', note INTEGER,
     tries INTEGER NOT NULL DEFAULT 0, retry REAL NOT NULL DEFAULT 0, sent REAL, answer TEXT, reminded REAL,
-    error TEXT, UNIQUE(channel, origin_ts))"""
-# The jobs one Slack message started. The chair and the interpreter are not answers.
-MINE = "j.channel=m.channel AND j.origin_ts=m.origin_ts AND coalesce(j.role,'') NOT IN ('intent','chair')"
-READY = f"""(m.last=0 OR (NOT EXISTS(SELECT 1 FROM jobs j WHERE {MINE} AND j.state IN ('queued','running','held'))
-    AND (m.awaited='' OR m.created<=?)
+    error TEXT, kind TEXT NOT NULL DEFAULT 'ask', UNIQUE(channel, origin_ts))"""
+# The jobs one Slack message started. For 'ask', the chair and the interpreter are not answers.
+# For 'callback', wait until every non-intent job (including chair and check) has ended.
+MINE_ASK = "j.channel=m.channel AND j.origin_ts=m.origin_ts AND coalesce(j.role,'') NOT IN ('intent','chair')"
+MINE_ALL = "j.channel=m.channel AND j.origin_ts=m.origin_ts AND coalesce(j.role,'')!='intent'"
+READY = f"""(m.last=0 OR (
+    NOT EXISTS(SELECT 1 FROM jobs j WHERE ((m.kind='callback' AND {MINE_ALL}) OR (m.kind!='callback' AND {MINE_ASK}))
+               AND j.state IN ('queued','running','held'))
+    AND (m.kind='callback' OR m.awaited='' OR m.created<=?)
     AND NOT EXISTS(SELECT 1 FROM outbox o WHERE o.channel=m.channel AND o.thread=m.thread
                    AND o.state IN ('pending','sending','uncertain'))))"""
+
+
+def upgrade(db):
+    cols = {r[1] for r in db.execute("PRAGMA table_info(mail)")}
+    if "kind" not in cols:
+        db.execute("ALTER TABLE mail ADD COLUMN kind TEXT NOT NULL DEFAULT 'ask'")
 
 
 def check_config(raw, delegates):
@@ -78,21 +89,36 @@ def link(site, channel, thread, ts):
 
 # ---------------------------------------------------------------- requests (inside the caller's transaction)
 
-def ask(store, db, cmd, cfg, now, others=False, awaited=()):
-    """Queue one mail for this Slack message. Returns its number, or 'rejected' after saying why.
-    `others`: local CLIs were asked in the same message. `awaited`: other delegates named in it."""
+def _queue(store, db, cmd, cfg, now, *, kind, last, awaited=()):
     who = cfg["mail_assistant"]["delegate"]
     old = db.execute("SELECT id FROM mail WHERE channel=? AND origin_ts=?", (cmd.channel, cmd.ts)).fetchone()
     if old:
         return number(old[0])
     for span, limit, words in ((3600, HOURLY, "這一小時"), (86400, DAILY, "這一天")):
         if db.execute("SELECT count(*) FROM mail WHERE created>?", (now - span,)).fetchone()[0] >= limit:
-            store._post(db, None, cmd.channel, cmd.thread, f"⛔ {words}已經叫了 {who} {limit} 次，達到上限，這次沒有寄信。", now)
+            action = "回報給" if kind == "callback" else "叫了"
+            store._post(db, None, cmd.channel, cmd.thread, f"⛔ {words}已經{action} {who} {limit} 次，達到上限，這次沒有寄信。", now)
             return "rejected"
-    awaited = [name for name in awaited if name not in (cmd.by, who)]
-    n = db.execute("INSERT INTO mail(channel,thread,origin_ts,by,state,created,last,awaited) VALUES(?,?,?,?,'pending',?,?,?)",
-                   (cmd.channel, cmd.thread, cmd.ts, cmd.by, now, int(others or bool(awaited)), "\n".join(awaited))).lastrowid
+    if kind == "ask":
+        awaited = [name for name in awaited if name not in (cmd.by, who)]
+    else:
+        awaited = []
+    final_last = last or bool(awaited)
+    n = db.execute("INSERT INTO mail(channel,thread,origin_ts,by,state,created,last,awaited,kind) "
+                   "VALUES(?,?,?,?,'pending',?,?,?,?)",
+                   (cmd.channel, cmd.thread, cmd.ts, cmd.by, now, int(final_last), "\n".join(awaited), kind)).lastrowid
     return number(n)
+
+
+def ask(store, db, cmd, cfg, now, others=False, awaited=()):
+    """Queue one mail for this Slack message. Returns its number, or 'rejected' after saying why.
+    `others`: local CLIs were asked in the same message. `awaited`: other delegates named in it."""
+    return _queue(store, db, cmd, cfg, now, kind="ask", last=others, awaited=awaited)
+
+
+def callback(store, db, cmd, cfg, now):
+    """Queue one callback mail to notify the originating delegate once its local work finishes."""
+    return _queue(store, db, cmd, cfg, now, kind="callback", last=True)
 
 
 def answered(db, cmd):
@@ -179,15 +205,59 @@ def send(n, where, call=call):
     return ("failed", why) if why else ("retry", "寄信小程式暫時寄不出去")
 
 
-def cancelled(db, channel, ts):
+def cancelled(db, channel, ts, kind="ask"):
     """The owner cancelled the discussion, or every job this message started."""
     found = db.execute("SELECT role,state FROM jobs WHERE channel=? AND origin_ts=? AND role IS NOT 'intent'",
                        (channel, ts)).fetchall()
+    if kind == "callback":
+        return bool(found) and all(state == "cancelled" for _, state in found)
     return bool(found) and (("chair", "cancelled") in found or all(state == "cancelled" for _, state in found))
 
 
-def handover(db, n, who, where, channel, ts, awaited, spoke):
+def handover(db, n, who, where, channel, ts, awaited, spoke, kind="ask"):
     """The post that tells the last assistant who has answered and what is wanted from it."""
+    if kind == "callback":
+        rows = db.execute(
+            f"SELECT j.task,role,worker,state,verdict,{mem.PUBLIC} FROM jobs j "
+            "WHERE j.channel=? AND j.origin_ts=? AND coalesce(j.role,'')!='intent' ORDER BY j.seq",
+            (channel, ts)).fetchall()
+        done_names, failed_names, verdicts, task_ids, any_private = [], [], [], [], False
+        for task, role, worker, state, verdict, pub in rows:
+            name = sw.NAMES[worker]
+            if state != "cancelled":
+                task_ids.append(task)
+            if role == "check":
+                if state == "done" and verdict:
+                    verdicts.append(f"驗收：{verdict}")
+                elif state != "done":
+                    verdicts.append(f"驗收：{state}")
+                if state == "done" and not pub:
+                    any_private = True
+                continue
+            if role == "chair":
+                if state == "done":
+                    done_names.append(f"{name}（統整）")
+                elif state != "cancelled":
+                    failed_names.append(f"{name}（統整）")
+            elif state == "done":
+                done_names.append(name)
+            elif state != "cancelled":
+                failed_names.append(name)
+            if state == "done" and not pub:
+                any_private = True
+        parts = []
+        if done_names:
+            parts.append("、".join(dict.fromkeys(done_names)) + " 完成")
+        if failed_names:
+            parts.append("、".join(dict.fromkeys(failed_names)) + " 未完成")
+        parts.extend(verdicts)
+        summary = "，".join(parts) or "已無執行中的工作"
+        if task_ids:
+            summary += "（任務編號：" + "、".join(task_ids) + "）"
+        if any_private:
+            summary += "（部分成果涉及個別記憶，僅存本機）"
+        return (f"📬 **{number(n)}**｜{who} 派出的工作已結束：{summary}。"
+                f"換 {who}：請讀完這個討論串的成果，整理後向擁有者回報。原派工訊息：{where}")
     jobs = db.execute("SELECT worker,max(state='done') FROM jobs WHERE channel=? AND origin_ts=? "
                       "AND coalesce(role,'') NOT IN ('intent','chair','check') GROUP BY worker ORDER BY min(seq)",
                       (channel, ts)).fetchall()
@@ -206,21 +276,22 @@ def step(store, cfg, now, send=send):
     site, who = cfg["mail_assistant"]["slack_site"], cfg["mail_assistant"]["delegate"]
     with store.tx() as db:
         row = db.execute("SELECT id,channel,thread,origin_ts,note,tries,last,awaited,heard,"
-                         f"coalesce((SELECT max(j.finished) FROM jobs j WHERE {MINE}),m.created) FROM mail m "
+                         f"coalesce((SELECT max(j.finished) FROM jobs j WHERE {MINE_ALL}),m.created),kind FROM mail m "
                          f"WHERE state='pending' AND retry<=? AND {READY} ORDER BY id LIMIT 1",
                          (now, now - COMPANY)).fetchone()
         if row:
-            n, channel, thread, ts, note, tries, last, awaited, spoke, since = row
-            if last and cancelled(db, channel, ts):
+            n, channel, thread, ts, note, tries, last, awaited, spoke, since, kind = row
+            if last and cancelled(db, channel, ts, kind):
                 db.execute("UPDATE mail SET state='cancelled' WHERE id=?", (n,))
-                council.release(store, db, now)
+                if kind == "ask":
+                    council.release(store, db, now)
                 return True
             if now - since > FRESH:
-                finish(store, db, row, who, "failed", "太久沒寄成", now)
+                finish(store, db, row, who, "failed", "太久沒寄成", now, kind)
                 return True
             if last and note is None:
                 # Mailed on a later step, once this post is in Slack.
-                body = handover(db, n, who, link(site, channel, thread, ts), channel, ts, awaited, spoke)
+                body = handover(db, n, who, link(site, channel, thread, ts), channel, ts, awaited, spoke, kind)
                 db.execute("UPDATE mail SET note=? WHERE id=?", (store._post(db, None, channel, thread, body, now), n))
                 return True
             posted = db.execute("SELECT sent_ts FROM outbox WHERE id=? AND state='sent'", (note,)).fetchone()
@@ -232,7 +303,7 @@ def step(store, cfg, now, send=send):
             if state == "retry" and tries + 1 < TRIES:
                 db.execute("UPDATE mail SET state='pending',retry=?,error=? WHERE id=?", (now + PAUSES[tries], reason, n))
             else:
-                finish(store, db, row, who, "sent" if state == "sent" else "failed", reason, now)
+                finish(store, db, row, who, "sent" if state == "sent" else "failed", reason, now, kind)
         return True
     with store.tx() as db:
         late = db.execute("SELECT id,channel,thread FROM mail WHERE state='sent' AND answer IS NULL AND reminded IS NULL "
@@ -244,9 +315,13 @@ def step(store, cfg, now, send=send):
     return bool(late)
 
 
-def finish(store, db, row, who, state, reason, now):
+def finish(store, db, row, who, state, reason, now, kind="ask"):
     n, channel, thread, ts, note = row[:5]
     db.execute("UPDATE mail SET state=?,error=?,sent=? WHERE id=?", (state, reason, now if state == "sent" else None, n))
+    if kind == "callback":
+        if state != "sent":
+            store._post(db, None, channel, thread, f"⛔ {number(n)}｜沒能寄信回報給 {who}：{reason}。不會自動重寄。", now)
+        return
     chair = db.execute("SELECT task FROM jobs WHERE channel=? AND origin_ts=? AND role='chair' AND state='held'",
                        (channel, ts)).fetchone()
     if state == "sent":
