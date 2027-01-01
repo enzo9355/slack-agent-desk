@@ -3,6 +3,7 @@ import json
 import sqlite3
 import unittest
 from contextlib import closing
+from unittest.mock import Mock, patch
 
 import service as s
 import service_mail as mail
@@ -168,6 +169,41 @@ class MailCallback(CallbackBase):
 
 
 class SlackCallback(CallbackBase):
+    def test_failure_reports_once_with_and_without_a_held_check(self):
+        for status in ("failed", "timeout", "interrupted", "cancelled"):
+            for criteria in ("", "。驗收：1. 有函式"):
+                with self.subTest(status=status, criteria=criteria):
+                    start = len(self.bodies())
+                    self.send_as(from_relay("[Relay] !task codex 寫函式" + criteria))
+                    self.run_job("codex", "", status=status, reason="測試中止")
+                    notices = [b for b in self.bodies()[start:] if "請原派工助手" in b]
+                    self.assertEqual(len(notices), int(status != "cancelled"))
+                    if notices:
+                        self.assertIn("**Relay**", notices[0])
+                    self.assertFalse(self.rows("SELECT 1 FROM jobs WHERE state='held'"))
+
+    def test_private_check_waits_for_other_workers(self):
+        self.send_as(event("!remember codex 個別偏好"))
+        self.send_as(from_scout("[Scout] 請 Codex 和 Antigravity 檢查模組。驗收：1. 有說明"))
+        self.run_job("codex", "個別答案")
+        self.assertNotIn("請原派工助手", "".join(self.bodies()))
+        self.run_job("antigravity", "有說明")
+        self.run_job("codex", "驗收結果：通過\n1. 符合｜有說明｜有說明")
+        text = "".join(self.bodies())
+        self.assertEqual(text.count("請原派工助手"), 1)
+        self.assertNotIn("個別答案", text)
+
+    def test_prompt_failure_keeps_callback_without_running_the_cli(self):
+        self.send_as(from_scout("[Scout] !task codex 檢查"))
+        runner = Mock()
+        svc = s.Service(self.cfg, self.store, runner, None, self.root / "stop")
+        with patch.object(svc, "running", side_effect=[True, False]), \
+                patch.object(self.store, "prompt_for", side_effect=OSError("LOCAL-ONLY")):
+            svc.work_loop("codex")
+        runner.assert_not_called()
+        self.assertIn("請原派工助手 <@U0SCOUT>", self.bodies()[-1])
+        self.assertNotIn("LOCAL-ONLY", self.bodies()[-1])
+
     def test_bot_delegate_gets_mention_only_at_final_step(self):
         cfg = cb_config(share_folder=str(self.root / "share"))
         chair = self.send_as(from_scout("[Scout] !council claude codex 評估方案"), cfg)
@@ -176,8 +212,9 @@ class SlackCallback(CallbackBase):
         self.run_job("codex", "B", cfg=cfg)
         self.assertNotIn("請原派工助手", self.bodies()[-1])
         self.run_job("claude", "統整結果", cfg=cfg)
-        self.assertIn("↩️ 請原派工助手 <@U0SCOUT>（Scout）讀取本串成果並向擁有者回報。（進度摘要已同步至共用資料夾）",
-                      self.bodies()[-1])
+        self.assertIn("↩️ 請原派工助手 <@U0SCOUT>（Scout）讀取本串成果並向擁有者回報。", self.bodies()[-1])
+        self.assertFalse(cfg["share_folder"].exists())
+        self.assertNotIn("已同步", self.bodies()[-1])
         self.assertEqual(self.state(chair), "done")
 
     def test_owner_account_delegate_avoids_self_ping(self):

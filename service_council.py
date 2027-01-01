@@ -120,8 +120,8 @@ def answers(db, chair):
 
 def release(store, db, now, cfg=None, callback=None):
     """Queue or close every held chair whose members have all ended."""
-    for chair, channel, thread, by in db.execute(
-            "SELECT task,channel,thread,delegate FROM jobs WHERE role='chair' AND state='held'").fetchall():
+    for chair, channel, thread in db.execute(
+            "SELECT task,channel,thread FROM jobs WHERE role='chair' AND state='held'").fetchall():
         if db.execute("SELECT 1 FROM jobs WHERE council=? AND role='member' AND state IN ('queued','running')",
                       (chair,)).fetchone():
             continue
@@ -133,7 +133,7 @@ def release(store, db, now, cfg=None, callback=None):
             why = f"可統整的回答只有 {len(usable)} 份"
             store._state(db, chair, "failed", now, finished=now, reason=why)
             extra = f"另有 {withheld} 份用到個別記憶，依規定不轉交主持人。" if withheld else ""
-            cb = callback(cfg, by) if callback and cfg and by else ""
+            cb = callback(db, cfg, chair) if callback else ""
             tail = f"\n{cb}" if cb else ""
             store._post(db, chair, channel, thread,
                         f"⛔ **{chair}**｜討論沒有統整：{why}，至少要 {MIN_ANSWERS} 份。{extra}"

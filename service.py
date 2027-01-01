@@ -156,19 +156,21 @@ def mail_reach(by, cfg):
     return who if who != by else None
 
 
-def callback_note(cfg, by):
-    """A Slack prompt telling the originating delegate to read the thread and report back to the owner.
-    Skipped when callback_origin is off, or when the sender is woken by mail instead."""
-    if not cfg or cfg.get("callback_origin") is not True or not by:
+def callback_note(db, cfg, task):
+    """Only the last result of this dispatch may ask the sender to report back."""
+    if not cfg or cfg.get("callback_origin") is not True:
         return ""
-    if by == (cfg.get("mail_assistant") or {}).get("delegate"):
+    by, channel, origin = db.execute("SELECT delegate,channel,origin_ts FROM jobs WHERE task=?", (task,)).fetchone()
+    if not by or by == (cfg.get("mail_assistant") or {}).get("delegate"):
+        return ""
+    if db.execute("SELECT 1 FROM jobs WHERE channel=? AND origin_ts=? AND role IS NOT 'intent' "
+                  "AND state IN ('queued','running','held')", (channel, origin)).fetchone():
         return ""
     delegate = next((d for d in cfg.get("delegates") or () if d["name"] == by and d["enabled"]), None)
     if delegate is None:
         return ""
     who = f"<@{delegate['user']}>（{by}）" if delegate["user"] != cfg["owner"] else f"**{by}** "
-    extra = "（進度摘要已同步至共用資料夾）" if cfg.get("share_folder") else ""
-    return f"↩️ 請原派工助手 {who}讀取本串成果並向擁有者回報。{extra}"
+    return f"↩️ 請原派工助手 {who}讀取本串成果並向擁有者回報。"
 
 
 @lru_cache(maxsize=64)
@@ -1121,8 +1123,8 @@ class Store:
 
     def finish(self, task, result, now, results_dir=None, cfg=None):
         with self.tx() as db:
-            worker, channel, thread, origin_ts, state, project, group, role, by = db.execute(
-                "SELECT worker,channel,thread,origin_ts,state,project,council,role,delegate FROM jobs WHERE task=?",
+            worker, channel, thread, state, project, group, role, by = db.execute(
+                "SELECT worker,channel,thread,state,project,council,role,delegate FROM jobs WHERE task=?",
                 (task,)).fetchone()
             if state != "running":
                 return
@@ -1163,13 +1165,11 @@ class Store:
             self._state(db, task, result.status, now, finished=now, reason=result.reason,
                         detail=json.dumps(result.detail, ensure_ascii=False))
             waiting = check.waiting_for(db, task) if result.status == "done" else ""
-            siblings_open = bool(db.execute(
-                "SELECT 1 FROM jobs WHERE channel=? AND origin_ts=? AND task!=? "
-                "AND coalesce(role,'')!='intent' AND state IN ('queued','running','held')",
-                (channel, origin_ts, task)).fetchone())
-            cb = (callback_note(cfg, by)
-                  if role in (None, "chair", "check") and not siblings_open and (role is not None or not waiting)
-                  else "")
+            if result.status != "done":
+                # A failed source cancels its held check before deciding whether this is the final post.
+                check.release(self, db, now, cfg, callback_note)
+            cb = (callback_note(db, cfg, task)
+                  if role in (None, "chair", "check") and result.status != "cancelled" else "")
             note = "\n".join(filter(None, (note, cb))) or None
             # The database holds the full answer even when the optional file cannot be written.
             save_failed = False
@@ -1197,7 +1197,8 @@ class Store:
             for part in parts:
                 self._post(db, task, channel, thread, part, now)
             council.release(self, db, now, cfg, callback_note)
-            check.release(self, db, now, cfg, callback_note)
+            if result.status == "done":
+                check.release(self, db, now, cfg, callback_note)
 
     # outbox ---------------------------------------------------------------
     def next_message(self, now):
@@ -1330,7 +1331,7 @@ def render(task, worker, result, save_failed=False, note=None, label=""):
         tail = "" if result.status == "cancelled" else "不會自動重跑。"
         if result.status in ("failed", "timeout"):
             tail += f"記錄在本機資料夾的 work\\{worker}\\{task}\\。"
-        return [f"{head}\n{result.reason}。{tail}"]
+        return [f"{head}\n{result.reason}。{tail}" + (f"\n\n{note}" if note else "")]
     body = sw.scrub(result.text)
     parts = split(body)
     if len(parts) > MAX_PARTS:
@@ -1485,7 +1486,7 @@ class Service:
                 try:
                     prompt = self.store.prompt_for(task, self.around(task))
                 except Exception:
-                    self.store.finish(task, sw.Result("failed", reason="未能安全讀取記憶，未呼叫模型"), self.clock())
+                    self.store.finish(task, sw.Result("failed", reason="未能安全讀取記憶，未呼叫模型"), self.clock(), cfg=self.cfg)
                     continue
                 log.info("start %s on %s", task, worker)
                 last_check = [0.0]

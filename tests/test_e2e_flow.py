@@ -4,7 +4,9 @@ Covers Dots, Muse, and Duet dispatching to Claude Code, Codex, and Antigravity w
 recent-activity.txt active tracking, multi-worker final-only callback, acceptance retry, memory
 promotion, and fail-closed revocation cleanup.
 """
+import json
 import unittest
+from pathlib import Path
 
 import service as s
 import service_mail as mail
@@ -34,6 +36,23 @@ def from_muse(text, **kw):
 
 def from_duet(text, **kw):
     return event(text, app_id=kw.pop("app_id", "A0DUET"), **kw)
+
+
+class Checklist(unittest.TestCase):
+    def test_documented_config_and_duet_dispatch(self):
+        self.addCleanup(s.check_config, RAW)
+        root = Path(__file__).resolve().parents[1]
+        sample = (root / "docs/e2e-checklist.md").read_text(encoding="utf-8")
+        settings = json.loads(sample.split("```json\n", 1)[1].split("```", 1)[0])
+        base = json.loads((root / "service.example.json").read_text(encoding="utf-8-sig"))
+        cfg = s.check_config({**base, **settings})
+        duet = next(d for d in cfg["delegates"] if d["name"] == "Duet")
+        for text, kind in (("[Duet] !task codex 複核", "task"), ("[Duet] !council 比較版本", "council"),
+                           ("[Duet] 請 Codex 檢查摘要", "task"), ("請 Codex 檢查摘要", None)):
+            payload = event(text, user=duet["user"], channel=cfg["channels"][0], app_id=duet["app"])
+            payload.update(team_id=cfg["team"], api_app_id=cfg["app"])
+            command = s.accept(payload, cfg)
+            self.assertEqual(command and (command.kind, command.by), (kind, "Duet") if kind else None, text)
 
 
 class SixAgentWorkflow(Base):

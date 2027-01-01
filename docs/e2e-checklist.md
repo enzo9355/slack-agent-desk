@@ -1,12 +1,12 @@
 # 真實環境端到端驗收清單（E2E Checklist）
 
-本機自動測試與 `demo.py` 已完整涵蓋六位助手（Dots、Muse、Claude Duet + Claude Code、Codex、Antigravity）的離線閉環。這份清單用於在**真實 Slack、Google Drive 電腦版與 Gmail 小程式**環境下完成最後一次實測，並整理作品集佐證截圖。
+`python demo.py` 用模擬訊息展示流程。`python -m unittest tests.test_e2e_flow` 分別驗證 Dots、Muse、Duet 的派工。下表用來記錄真實環境的結果，請分開記錄「已發出提示」與「原秘書已回報」。
 
 > **安全提醒：** `service.json` 已被 `.gitignore` 忽略，絕不可提交到 GitHub；Slack token 與寄信鑰匙只透過 `install.ps1` / `mail_setup.py` 存入 Windows 認證管理員，絕不可貼進對話或截圖。
 
 ## 1. 準備 `service.json` 範本
 
-先照 [README.md](../README.md) 完成安裝與離線檢查（`install.ps1 -CheckOnly`），再依實際 ID 啟用以下選用功能：
+先將 [service.example.json](../service.example.json) 複製成 `service.json`，保留並填妥 `profiles` 裡三個 CLI 的啟動路徑。以下只列要合併的欄位。請換成自己工作區的 ID、小寫網址、已存在的私人資料夾及核准的收件地址，並只啟用本人授權的助手。再按 [安裝說明](../README.md#自己裝) 執行 `install.ps1 -CheckOnly`。離線檢查通過後仍需完成正式安裝及寄信設定，才可進行下表的連線測試。
 
 ```json
 {
@@ -27,7 +27,7 @@
   "mail_assistant": {
     "delegate": "Muse",
     "address": "YOUR_MUSE_INBOX@example.com",
-    "slack_site": "https://YOUR-WORKSPACE.slack.com"
+    "slack_site": "https://your-workspace.slack.com"
   },
   "delegates": [
     {
@@ -67,6 +67,8 @@
 ```
 
 ## 2. 七項實測驗收項目
+
+僅用合成資料。下表的編號是範例，請以這次新增的實際編號為準，特別是第 7 項，只撤回第 2 項新增的測試記憶。第 5、6 項要另外記下原秘書的獨立回覆和原串連結。若只有提示，或由其他人代轉，請註明原因，保留「本人回報」為未驗證。共用資料夾另從雲端下載原檔比對。
 
 | # | 驗收項目 | 操作方式 | 預期結果（通過標準） | 實測紀錄 |
 |---|---|---|---|---|

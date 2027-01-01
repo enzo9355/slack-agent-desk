@@ -87,7 +87,7 @@ M0001 仍在 shared-memory.txt：False
 | `catch_up` | 重新連線後，補跑離線時最近 30 分鐘的派工，更早的只通知。緊急停止期間的一律不跑 |
 | `handoff_card` | `!card JOB-0001` 產生交接卡；`!handoff JOB-0001 Scout 30` 交給另一位助手，30 分鐘內沒有回執就顯示逾時 |
 | `thread_context` | 助手看得到同一串裡你和其他 AI 說過的話，不用重貼。在討論串裡只打 `codex claude`，就是叫他們看完這串再回答 |
-| `callback_origin` | 允許的助手派出的工作全部結束後（含討論統整與獨立驗收），自動通知原本派工的那一位回來讀取並向你回報 |
+| `callback_origin` | 工作、統整和獨立驗收結束後，向原派工助手寄信或在原串提示它回報。是否真的回覆，需另看原串 |
 | `share_folder` | 把共同記憶、最近工作總覽（`recent-activity.txt`）和每件工作的紀錄寫成文字檔，見下一節 |
 | `mail_assistant` | 寄信叫不會看 Slack 的 AI，見下一節 |
 
@@ -106,6 +106,8 @@ Claude Code、Codex、Antigravity 在同一台電腦上，共用同一份記憶�
 **寄信叫人與原派工回呼。** 有些 AI 看不到 Slack 通知，但會處理你寄給它的信，例如 Muse。設好 `mail_assistant` 之後，在 Slack 說「叫 Muse 看這版」，它就會收到一封信，裡面有那則訊息的連結，再自己回到同一串。
 和其他助手一起叫的時候，會等大家都回完才寄，由它最後統整。叫不到就改由電腦上的助手統整。
 如果同時打開 `callback_origin`，當這位助手自己派工作給本機、且所有工作（含統整與驗收）都完成後，也會自動寄出回呼信通知它回來整理並向你回報；其他監聽 Slack 的助手則會在最終回覆附上回呼提示（誰派的就通知誰，避免誤 ping 或打擾其他人）。
+
+**怎麼確認真的有回報？** 用獨立 Slack 帳號的助手會收到原串提及。若 Duet 和你共用帳號，程式只會在訊息中標出 Duet 的名字，這一步不會啟動外部助手。請核對原串中另一則由該助手送出的回答。寄信模式另比對同一串的 `MAIL` 編號。共用資料夾的寫入、雲端同步和助手讀取要分別驗證。
 
 ```json
 "mail_assistant": {"delegate": "Muse", "address": "你的 AI 的收信地址", "slack_site": "https://你的工作區.slack.com"}
@@ -235,6 +237,8 @@ powershell -ExecutionPolicy RemoteSigned -File .\install.ps1
 - 外部助手需要自己的事件觸發器或排程。可先在指定討論串放一組隨機測試碼，讓助手自行讀回，再比對執行紀錄、發送者與原串。若對方只能讀取，請在對方介面驗證，勿把已排程當成已接手。
 
 ## 已知限制
+
+第一次檢查六位助手的分工，可以用 `python -m unittest tests.test_e2e_flow tests.test_callback`。這些測試會建立暫存資料庫並模擬外部服務。要驗證實際接手，請依照[實機驗收清單](docs/e2e-checklist.md)記錄原派工者、原串回覆及雲端讀回結果。
 
 - 目前只在一台電腦上跑過。從下載到離線檢查，用全新的一份試過；還沒有用全新的 Slack App 從頭到尾裝過一次。驗收和交接的實際使用次數也還很少，主要證據是上面的測試。
 - `thread_context`、`share_folder`、`mail_assistant` 已跑過自動測試，也接上模擬的 Slack、用真的 CLI 走過完整流程；新增的 `callback_origin` 與 `recent-activity.txt` 目前已由自動測試與離線示範涵蓋。各項選用功能尚未接上真的 Slack、雲端硬碟和信箱，實測步驟見 [docs/e2e-checklist.md](docs/e2e-checklist.md)。
