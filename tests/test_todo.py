@@ -203,15 +203,64 @@ class Failures(Base):
     def test_run_again_once_in_the_old_thread(self):
         self.send("!task codex --fresh 甲")
         self.end("timeout", reason="超過時間", worker="codex")
-        self.assertIn("新編號 JOB-0002", self.send("重跑 JOB-1", thread=OTHER))
-        again = "SELECT worker,prompt,thread,origin_ts,fresh,state FROM jobs WHERE seq=?"
-        self.assertEqual(self.rows(again, 2)[0][:5], self.rows(again, 1)[0][:5])
+        reply = self.send("重跑 JOB-1", thread=OTHER)
+        rerun_ts = self.last.ts
+        self.assertIn("新編號 JOB-0002", reply)
+        again = "SELECT worker,prompt,thread,fresh,origin_ts FROM jobs WHERE seq=?"
+        old, new = self.rows(again, 1)[0], self.rows(again, 2)[0]
+        self.assertEqual(new[:4], old[:4])
+        self.assertEqual(new[4], rerun_ts)
+        self.assertNotEqual(new[4], old[4])
         self.assertIn("不在清單上（已重跑，新編號 JOB-0002）", self.send("重跑 JOB-0001"))
         self.assertEqual(self.rows("SELECT count(*) FROM jobs"), [(2,)])
         self.end("failed", reason="CLI 結束碼 1", worker="codex")
         body = self.send("待辦")
         self.assertIn("JOB-0002", body)
         self.assertNotIn("JOB-0001", body)
+
+    def test_rerun_with_secretaries_creates_new_desk_case(self):
+        cfg = dict(CFG, secretaries={"Scout": "slack", "Pilot": "mail", "Relay": "read_only"})
+        self.send("[Scout] !task codex 甲", cfg=cfg, make=from_scout)
+        self.end("failed", reason="CLI 結束碼 1", worker="codex")
+        reply = self.send("重跑 JOB-0001", cfg=cfg)
+        self.assertIn("新編號 JOB-0002", reply)
+        cases = self.rows("SELECT id,origin_ts,task,state FROM desk_cases ORDER BY id")
+        self.assertEqual(len(cases), 2)
+        self.assertEqual(cases[1][2], "JOB-0002")
+        self.assertEqual(cases[1][1], self.last.ts)
+        self.assertNotEqual(cases[1][1], cases[0][1])
+
+    def test_rerun_queues_fresh_callbacks_for_mail_and_wake(self):
+        waker = dict(delegate="Relay", task="trig_01TESTTESTTEST", slack_site=SITE)
+        cfg = dict(CFG, callback_origin=True, wake_assistant=waker)
+        self.send("[Pilot] !task codex 寄信版", cfg=cfg, make=from_pilot)
+        self.end("failed", reason="CLI 結束碼 1", worker="codex")
+        self.send("重跑 JOB-0001", cfg=cfg)
+        mails = self.rows("SELECT id,origin_ts,kind FROM mail ORDER BY id")
+        self.assertEqual(len(mails), 2)
+        self.assertEqual(mails[1][2], "callback")
+        self.assertNotEqual(mails[1][1], mails[0][1])
+
+        self.send("[Relay] !task claude 叫醒版", thread=OTHER, cfg=cfg, make=relay)
+        self.end("failed", reason="CLI 結束碼 1", worker="claude")
+        self.send("重跑 JOB-0003", cfg=cfg)
+        wakes = self.rows("SELECT id,origin_ts,kind FROM wake ORDER BY id")
+        self.assertEqual(len(wakes), 2)
+        self.assertEqual(wakes[1][2], "callback")
+        self.assertNotEqual(wakes[1][1], wakes[0][1])
+
+    def test_rerun_multiple_jobs_in_one_message_with_secretaries(self):
+        cfg = dict(CFG, secretaries={"Scout": "slack", "Pilot": "mail", "Relay": "read_only"})
+        self.send("[Scout] !task codex 甲", cfg=cfg, make=from_scout)
+        self.send("[Scout] !task claude 乙", thread=OTHER, cfg=cfg, make=from_scout)
+        self.end("failed", reason="CLI 結束碼 1", worker="codex")
+        self.end("failed", reason="CLI 結束碼 1", worker="claude")
+        reply = self.send("重跑 JOB-0001 JOB-0002", cfg=cfg)
+        self.assertIn("新編號 JOB-0003", reply)
+        self.assertIn("新編號 JOB-0004", reply)
+        cases = self.rows("SELECT origin_ts,task FROM desk_cases WHERE task IN ('JOB-0003','JOB-0004') ORDER BY task")
+        self.assertEqual(len(cases), 2)
+        self.assertNotEqual(cases[0][0], cases[1][0])
 
     def test_finished_running_or_unknown_work_never_runs_again(self):
         self.send("!task claude 甲")

@@ -86,6 +86,15 @@ def recent_text(db, since):
         "SELECT id,by,state,kind FROM mail "
         "WHERE created>=? AND (state IN ('pending','sending') OR (state='sent' AND answer IS NULL AND reminded IS NULL)) "
         "ORDER BY id", (since,)).fetchall()
+    wakes = db.execute(
+        "SELECT id,by,state,kind FROM wake "
+        "WHERE created>=? AND (state IN ('pending','sending') OR (state='sent' AND answer IS NULL AND reminded IS NULL)) "
+        "ORDER BY id", (since,)).fetchall()
+    cases = [r for r in db.execute(
+        "SELECT id,reporter,state,project,topic FROM desk_cases "
+        "WHERE created>=? AND state IN ('consulting','working','reporting','closing') "
+        "ORDER BY id", (since,)).fetchall()
+        if not r[4].lstrip().startswith(progress.SYNTHETIC)]
     rows = db.execute(
         "SELECT task,worker,state,created,finished,delegate,project,prompt,answer,reason,verdict,"
         f"{mem.LISTABLE} FROM jobs j WHERE j.created>=? AND j.role IS NOT 'intent' "
@@ -97,7 +106,7 @@ def recent_text(db, since):
         "",
         "【目前進行中】",
     ]
-    if not active and not mails:
+    if not active and not mails and not wakes and not cases:
         lines.append("（目前沒有進行中的工作）")
     else:
         for task, worker, state, by, project in active:
@@ -109,6 +118,15 @@ def recent_text(db, since):
             label = "回呼" if kind == "callback" else "寄信"
             wait_state = "等待回覆" if state == "sent" else "等待寄出"
             lines.append(f"- MAIL-{mid:04d}｜{label}｜來源：{by or '擁有者'}｜{wait_state}")
+        for wid, by, state, kind in wakes:
+            label = "回呼" if kind == "callback" else "叫醒"
+            wait_state = "等待回覆" if state == "sent" else "等待叫醒"
+            lines.append(f"- WAKE-{wid:04d}｜{label}｜來源：{by or '擁有者'}｜{wait_state}")
+        for cid, reporter, state, project, _ in cases:
+            meta = [progress.LABEL.get(state, state), f"回報：{reporter}"]
+            if project:
+                meta.append(project)
+            lines.append(f"- D{cid:04d}｜{'｜'.join(meta)}")
     lines.extend(["", "【最近工作紀錄】"])
     if not rows:
         lines.append("（目前沒有工作紀錄）")

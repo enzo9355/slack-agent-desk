@@ -148,6 +148,37 @@ class Share(Base):
         self.assertNotIn("等待回覆", done)
         self.assertIn("分析完成", done)
 
+    def test_recent_activity_tracks_active_wake_and_desk_cases(self):
+        with self.store.tx() as db:
+            db.execute("INSERT INTO wake(channel,thread,origin_ts,by,kind,state,created) "
+                       "VALUES('C0TEST','1700000000.000200','1700000000.000200','Relay','ask','pending',?)",
+                       (self.now,))
+            db.execute("INSERT INTO desk_cases(channel,thread,origin_ts,actor,reporter,project,plan,topic,"
+                       "created,deadline,state) VALUES('C0TEST','1700000000.000200','1700000000.000200','Scout',"
+                       "'Scout','PROJ-04','codex','分析報表',?,?,?)", (self.now, self.now + 600, "consulting"))
+            db.execute("INSERT INTO desk_cases(channel,thread,origin_ts,actor,reporter,project,plan,topic,"
+                       "created,deadline,state) VALUES('C0TEST','1700000000.000300','1700000000.000300','Scout',"
+                       "'Scout','PROJ-04','self','合成驗收 測試',?,?,?)", (self.now, self.now + 600, "reporting"))
+        self.flush()
+        active = self.recent()
+        self.assertIn("- WAKE-0001｜叫醒｜來源：Relay｜等待叫醒", active)
+        self.assertIn("- D0001｜等候討論｜回報：Scout｜PROJ-04", active)
+        self.assertNotIn("D0002", active)
+
+        with self.store.tx() as db:
+            db.execute("UPDATE wake SET state='sent',sent=? WHERE id=1", (self.now,))
+        self.flush()
+        self.assertIn("- WAKE-0001｜叫醒｜來源：Relay｜等待回覆", self.recent())
+
+        with self.store.tx() as db:
+            db.execute("UPDATE wake SET answer='1700000001.000200' WHERE id=1")
+            db.execute("UPDATE desk_cases SET state='reported' WHERE id=1")
+        self.flush()
+        done = self.recent()
+        self.assertIn("（目前沒有進行中的工作）", done)
+        self.assertNotIn("WAKE-0001", done)
+        self.assertNotIn("D0001", done)
+
     def test_jobs_from_before_sharing_stay_private(self):
         with self.store.tx() as db:
             db.execute("DELETE FROM shared")

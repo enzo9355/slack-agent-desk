@@ -265,7 +265,7 @@ def again(store, db, item, cmd, cfg, now):
     else:
         found = next((r for r in failed(db) if r[0] == item), None)
         if found:
-            old = job(db, found[0], type(cmd))
+            old = job(db, found[0], type(cmd), cmd.ts)
     if not found:
         row = (db.execute("SELECT how FROM missed WHERE id=?", (int(item[1:]),)) if item[0] == "W" else
                db.execute("SELECT how FROM settled WHERE task=?", (item,))).fetchone()
@@ -289,11 +289,24 @@ def again(store, db, item, cmd, cfg, now):
     return f"🔁 {item} {how}，結果會貼回原本的討論串。"
 
 
-def job(db, task, make):
-    """The command that once created this job."""
-    worker, channel, thread, ts, prompt, project, fresh, by, role = db.execute(
-        "SELECT worker,channel,thread,origin_ts,prompt,project,fresh,delegate,role FROM jobs WHERE task=?", (task,)).fetchone()
-    base = dict(event_id="", channel=channel, thread=thread, ts=ts, prompt=prompt, project=project, by=by or "")
+def _fresh_ts(db, channel, base_ts):
+    """Avoid colliding on UNIQUE(channel, origin_ts) when rerunning one or more jobs in one message."""
+    sec, _, usec = base_ts.partition(".")
+    val = int(sec) * 1_000_000 + int(usec.ljust(6, "0"))
+    while True:
+        candidate = f"{val // 1_000_000}.{val % 1_000_000:06d}"
+        if not any(db.execute(f"SELECT 1 FROM {tbl} WHERE channel=? AND origin_ts=?", (channel, candidate)).fetchone()
+                   for tbl in ("jobs", "desk_cases", "mail", "wake")):
+            return candidate
+        val += 1
+
+
+def job(db, task, make, ts):
+    """The command that once created this job, using a fresh origin timestamp for the rerun."""
+    worker, channel, thread, prompt, project, fresh, by, role = db.execute(
+        "SELECT worker,channel,thread,prompt,project,fresh,delegate,role FROM jobs WHERE task=?", (task,)).fetchone()
+    base = dict(event_id="", channel=channel, thread=thread, ts=_fresh_ts(db, channel, ts),
+                prompt=prompt, project=project, by=by or "")
     if role == "intent":
         return make(kind="intent", **base)
     if role == "chair":         # stored as fresh because it reads the answers; the members know what was asked for
