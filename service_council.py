@@ -16,8 +16,9 @@ import service_check as check
 
 WORD = re.compile(r"(claude|codex|antigravity|agy)(?=\s|$)\s*", re.I)
 CLIP = 4000            # characters of one member answer handed to the chair
-LABELS = "甲乙丙"
+LABELS = "甲乙丙丁"
 MIN_ANSWERS = 2
+WAKE_WAIT = 5 * 60     # seconds that a summary waits for the woken assistant (service_wake) once it was called
 
 MEMBER_NOTE = ("（這題同時交給 {n} 位助手各自獨立作答，之後由主持人比較統整。"
                "請直接給出你自己的完整判斷，不需要揣測其他人的答案。）")
@@ -104,8 +105,16 @@ def ingest(store, db, cmd, cfg, project, now):
     return chair
 
 
+def awaits_wake(row):
+    """SQL: the assistant behind service_wake was asked in the same Slack message as `row` and may still answer.
+    Takes now - WAKE_WAIT."""
+    return (f"EXISTS(SELECT 1 FROM wake d WHERE d.channel={row}.channel AND d.origin_ts={row}.origin_ts AND d.kind='ask' "
+            "AND d.answer IS NULL AND (d.state IN ('pending','sending') OR (d.state='sent' AND d.sent>?)))")
+
+
 def answers(db, chair):
-    """(usable rows, withheld count) for a chair task. Mirrors thread-history sharing rules."""
+    """(usable rows, withheld count) for a chair task. Mirrors thread-history sharing rules.
+    The woken assistant's answer has no job behind it, so its row has no seq."""
     worker = db.execute("SELECT worker FROM jobs WHERE task=?", (chair,)).fetchone()[0]
     usable, withheld = [], 0
     for seq, who, answer, shareable in db.execute(
@@ -115,6 +124,10 @@ def answers(db, chair):
             usable.append((seq, who, answer))
         else:
             withheld += 1
+    # It wrote its answer in the channel, where everybody can read it.
+    usable += [(None, "", body) for body, in db.execute(
+        "SELECT d.body FROM wake d JOIN jobs j ON j.channel=d.channel AND j.origin_ts=d.origin_ts "
+        "WHERE j.task=? AND d.kind='ask' AND d.answer IS NOT NULL AND d.body<>''", (chair,))]
     return usable, withheld
 
 
@@ -128,6 +141,8 @@ def release(store, db, now, cfg=None, callback=None):
         if db.execute("SELECT 1 FROM mail m JOIN jobs j ON j.channel=m.channel AND j.origin_ts=m.origin_ts "
                       "WHERE j.task=? AND m.kind='ask' AND m.state IN ('pending','sending')", (chair,)).fetchone():
             continue        # the mail assistant sums this one up; service_mail closes the chair or hands it back
+        if db.execute(f"SELECT 1 FROM jobs j WHERE j.task=? AND {awaits_wake('j')}", (chair, now - WAKE_WAIT)).fetchone():
+            continue        # service_wake comes back here when it has answered or its time is over
         usable, withheld = answers(db, chair)
         if len(usable) < MIN_ANSWERS:
             why = f"可統整的回答只有 {len(usable)} 份"
@@ -159,7 +174,7 @@ def chair_prompt(db, chair, seq, question):
     if withheld:
         parts.append(f"（另有 {withheld} 份回答用到該助手的個別記憶，依規定沒有轉交給你。）")
     parts.append(CHAIR_RULES)
-    return "\n\n".join(parts), [s for s, _, _ in usable]
+    return "\n\n".join(parts), [s for s, _, _ in usable if s is not None]
 
 
 def cancel(store, db, chair, now):

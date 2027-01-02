@@ -8,9 +8,9 @@ message Slack also redelivers from running twice.
 """
 import re
 
-DISPATCH = ("task", "council", "intent", "mail")     # never replay memory, cancel or status commands
+DISPATCH = ("desk", "task", "council", "intent", "mail", "wake")     # never replay memory, cancel or status commands
 OVERLAP = 60           # seconds re-read before the gap
-MAX_GAP = 24 * 3600
+MAX_GAP = 3 * 86400     # a weekend with the computer off
 MAX_PAGES = 5
 MAX_THREADS = 15
 THREAD_AGE = 3 * 86400
@@ -47,12 +47,17 @@ def recent_threads(db, channel, now, since):
         SELECT thread FROM (
             SELECT thread,created,0 AS awaiting FROM jobs WHERE channel=? AND created>?
             UNION ALL
+            SELECT thread,created,1 FROM desk_cases WHERE channel=? AND state IN ('reporting','consulting')
+              AND deadline>?
+            UNION ALL
             SELECT thread,created,1 FROM handoffs WHERE channel=? AND closed IS NULL
               AND evidence IS NULL AND deadline>?
             UNION ALL
             SELECT thread,created,1 FROM mail WHERE channel=? AND answer IS NULL AND tries>0 AND created>?
+            UNION ALL
+            SELECT thread,created,1 FROM wake WHERE channel=? AND answer IS NULL AND tries>0 AND created>?
         ) GROUP BY thread ORDER BY max(awaiting) DESC, max(created) DESC LIMIT ?""",
-        (channel, now - THREAD_AGE, channel, since, channel, now - MAX_GAP, MAX_THREADS))]
+        (channel, now - THREAD_AGE, channel, since, channel, since, *(channel, now - MAX_GAP) * 2, MAX_THREADS))]
 
 
 def pages(call, **args):

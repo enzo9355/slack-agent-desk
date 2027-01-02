@@ -35,6 +35,8 @@ stateDiagram-v2
 | 發送 | 1 | 依序貼訊息，失敗時稍後再試 |
 | 心跳 | 1 | 每 5 秒記錄服務還活著 |
 | 寄信 | 0 或 1 | 設了 `mail_assistant` 才有。寄信、等回覆、逾時提醒 |
+| 叫醒 | 0 或 1 | 設了 `wake_assistant` 才有。啟動對方的排程任務、等回覆、逾時提醒 |
+| 報到 | 0 或 1 | 打開 `alarm` 才有。Slack 連著的時候，每 5 分鐘向寄信小程式報到 |
 | 共用檔案 | 0 或 1 | 設了 `share_folder` 才有。資料夾不見或寫不進去時，其他工作照常 |
 
 不同討論串可以同時進行。同一串裡，後面的工作會等前面的結束，這樣追問才看得到前一個答案；同一場 `!council` 的成員例外，會同時作答。
@@ -51,8 +53,14 @@ stateDiagram-v2
 | `outbox` | 要貼到 Slack 的訊息。貼出去前先記錄；不確定有沒有貼成功時，先回 Slack 查 |
 | `memories`、`proposals`、`job_memory` | 記憶、待確認的提議、哪件工作用過哪則記憶 |
 | `handoffs` | 交接編號、收件者、期限、回執 |
+| `desk_cases` | 一個來源訊息對應一個案件，保留實際送件人、原秘書、專案、階段與期限 |
+| `desk_requests` | 每名受邀者每個階段一筆。儲存通知、郵件編號、意見或回報、記憶版本與來源 |
+| `desk_views` | 將查詢回覆綁回原案件，送出前再核對是否仍可分享 |
 | `mail` | 寄信叫人與原派工回呼（`kind`: `ask`／`callback`）的編號、在等誰、寄出和回覆的時間。不存訊息內容 |
+| `wake` | 叫醒另一位助手的編號、狀態和回答。編號寫成 `WAKE-0001`，`kind` 和 `mail` 一樣分成被問和回來看結果 |
 | `shared` | 共用資料夾裡 `shared-memory.txt`、`recent-activity.txt` 和每件工作檔上次寫入時的狀態 |
+| `missed`、`settled`、`todo`、`todo_file` | 錯過的派工、已處理的項目、上次看清單的時間、清單檔案上次寫入的時間。清單本身不另外存，每次從其他表算出來 |
+| `alarm` | 上次報到的時間和問題 |
 | `catchup`、`heartbeat`、`socket_session` | 最後在線時間和連線狀態 |
 
 `job_memory` 是撤回記憶的依據：某則記憶停用後，用過它的答案不再帶進後面的工作，還沒貼出的也會攔下。
@@ -75,7 +83,10 @@ stateDiagram-v2
 | `service_check.py` | 獨立驗收 |
 | `service_catchup.py` | 離線補跑 |
 | `service_card.py`、`service_handoff.py` | 交接卡、交接回執 |
+| `service_desk.py`、`service_progress.py` | [三位秘書的徵詢、轉派與結案](secretary-desk.md)，同專案查詢和交件摘要 |
 | `service_thread.py` | 讀同一個討論串的其他訊息 |
-| `service_mail.py`、`mail_setup.py` | 寄信叫不會看 Slack 的助手，以及一次性的設定 |
+| `service_mail.py`、`mail_setup.py` | 寄信叫不會看 Slack 的助手、停機通知，以及一次性的設定 |
+| `service_wake.py`、`wake_setup.py` | 用排程任務[叫醒 Claude Duet](wake-claude.md) 這類助手，以及存權杖 |
+| `service_todo.py` | 待辦清單，以及共用資料夾裡的 `todo.txt` |
 | `service_share.py` | 把共同記憶、最近工作總覽（`recent-activity.txt`）和工作紀錄寫成檔案 |
 | `vault.py`、`slack_session.py` | 保管 token、Slack 連線紀錄 |

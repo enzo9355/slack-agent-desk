@@ -37,7 +37,7 @@ class Filter(unittest.TestCase):
 
     def test_reply_must_be_exactly_the_schema(self):
         ok = reply(dispatch=True, mode="council", assistants=["codex", "agy"])
-        self.assertEqual(intent.parse_reply(ok), ("council", ("codex", "antigravity"), False))
+        self.assertEqual(intent.parse_reply(ok), ("council", ("codex", "antigravity"), ()))
         self.assertIsNone(intent.parse_reply('{"dispatch": false}'))
         for bad in ("好的：" + ok, ok + " 以上", "```json\n" + ok + "\n```",
                     reply(dispatch=True, mode="task", assistants=["codex"], question="加一段要求"),

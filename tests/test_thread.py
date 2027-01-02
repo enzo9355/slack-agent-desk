@@ -44,7 +44,7 @@ class PlainQuestions(unittest.TestCase):
         text = s.intent.brief(("codex",))
         self.assertIn("codex 你覺得呢", text)
         self.assertNotIn('"mail"', text)
-        self.assertIn("叫 Pilot、也叫 飛飛，", s.intent.brief(("codex",), ("Pilot", "飛飛")))
+        self.assertIn("叫 Pilot、也叫 飛飛，", s.intent.brief(("codex",), [("mail", ("Pilot", "飛飛"))]))
 
 
 class ThreadText(Base):

@@ -257,6 +257,9 @@ class Dispatch(unittest.TestCase):
             self.assertTrue(self.store.claim(name, NOW))
 
     def test_named_forms_and_permissions(self):
+        for separator in ("、", "/", "／"):
+            self.assertEqual(s.recipients(f"請 Claude Code{separator}Antigravity 檢查版面"),
+                             (("claude", "antigravity"), "", "檢查版面", True))
         for name, worker in (("克劳德", "claude"), ("Claude Code", "claude"), ("agy", "antigravity"),
                              ("反重力", "antigravity"), ("Codex", "codex")):
             for text in ("请%s检查文件", "%s，麻煩整理", "請%s比較這兩個版本"):

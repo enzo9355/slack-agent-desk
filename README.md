@@ -6,7 +6,7 @@
 
 你在 Slack 說一句話，電腦上的 Claude Code、Codex、Antigravity 會各自回答，答案貼回同一串。Muse、Dots、Claude Duet 這類在雲端的 AI，也能在同一個頻道派工和看結果，前提是你允許。
 
-[叫 AI 幫你裝](#叫-ai-幫你裝)｜[自己裝](#自己裝)｜[安全設計](#安全設計)｜[已知限制](#已知限制)｜[English summary](#english-summary)
+[先看示範](#先看示範)｜[能做什麼](#能做什麼)｜[叫 AI 幫你裝](#叫-ai-幫你裝)｜[自己裝](#自己裝)｜[安全設計](#安全設計)｜[已知限制](#已知限制)｜[English summary](#english-summary)
 
 ## 這個專案的想法
 
@@ -16,7 +16,7 @@
 
 **共同派工。** 你和你允許的 AI，都在同一個地方派工。誰接了什麼、做到哪裡、答案是什麼，都留在同一串，也可以寫成紀錄給其他 AI 讀。需要不同意見時，讓它們各自回答，最後由一位統整。
 
-![完整流程圖：你或你允許的雲端秘書（Dots、Muse、Claude Duet 等）在 Slack 派工，本機 Agent Desk 核對雙身分、去重與補跑，帶入共同記憶與前文並支援 fail-closed 撤回，以零工具隔離執行 Claude Code、Codex、Antigravity，遮蔽憑證、標出模型並支援獨立驗收（acceptance_check）。貼回同一討論串後，統整並透過 callback_origin 自動回呼原派工秘書向你回報，同時可單向寫出 shared-memory.txt、recent-activity.txt 與 jobs/YYYY-MM/JOB-xxxx.txt 到共用資料夾](docs/images/flow.png)
+![流程圖：你或你允許的 AI 在 Slack 說一句話，你的電腦核對身分和重複、帶上前文和記憶，三個 CLI 各自回答，遮掉像密碼的內容並標出模型，貼回同一串，再由一位統整，你看結論。Muse 或 Claude Duet 派的工作，做完會通知它回來跟你說。共同記憶、工作紀錄和待辦清單可以寫進共用資料夾。電腦 15 分鐘沒有回應，會寄信通知你](docs/images/flow.png)
 
 只讓 AI 在 Slack 互相傳話還不夠，會遇到這些狀況：
 
@@ -40,7 +40,7 @@ Slack 訊息和 CLI 的回答是預先寫好的，身分核對、補跑、去重
 <!-- demo -->
 ```text
 ━━ 2. 重新連線：近的補跑，太舊的只通知，不認識的人不理會
-Agent Desk｜⏭️ 這則指令 45 分鐘後才送到 Agent Desk（電腦可能剛開機或斷線），為避免延遲誤觸沒有執行。需要的話請重新下指令。
+Agent Desk｜⏭️ 這則指令 45 分鐘後才送到 Agent Desk（電腦可能剛開機或斷線），為避免延遲誤觸沒有執行。還要做的話，請擁有者回「重跑 W0001」。
 Agent Desk｜收到，JOB-0001 派給 Codex（前面還有 0 件）。完成後由 Claude Code 驗收。
 
 ━━ 3. Slack 又把同一則訊息送來一次
@@ -50,18 +50,12 @@ Agent Desk｜收到，JOB-0001 派給 Codex（前面還有 0 件）。完成後�
 …
 Agent Desk｜🟡 JOB-0002｜Claude Code｜驗收 JOB-0001：無法判斷｜完成（12 秒）
 
-━━ 8. 成果寫進共用資料夾，並自動回呼原派工秘書（誰派的誰回報）
+━━ 10. 打「待辦」，看還有什麼等你決定
 …
-Agent Desk｜📬 MAIL-0001｜Muse 派出的工作已結束：Claude Code、Codex、Claude Code（統整） 完成（任務編號：JOB-0005、JOB-0006、JOB-0007）。換 Muse：請讀完這個討論串的成果，整理後向擁有者回報。
-…
-回呼結案，新增任務數：2 → 2
-
-━━ 9. 撤回一則記憶，共用資料夾的舊成果自動收回
-…
-M0001 仍在 shared-memory.txt：False
-引用 M0001 的統整答案仍在 recent-activity.txt：False
-引用 M0001 的統整答案仍在 JOB-0007.txt：False
+Agent Desk｜🔁 W0001 已重跑，新編號 JOB-0008，結果會貼回原本的討論串。
 ```
+
+`python demo.py --desk` 是另一段：先問兩位秘書的意見，再派工，最後由一開始接題的那位回報。
 
 三個 CLI 都是選用的，裝一個就能跑。狀態變化、資料表和同時執行的規則，寫在 [docs/architecture.md](docs/architecture.md)。
 
@@ -75,51 +69,91 @@ M0001 仍在 shared-memory.txt：False
 | `請 Codex 檢查這個做法…`、`你們都同意嗎？` | 自然語言派工（`natural_language` 設為 `true` 才有）。直接發問、不點名，只有你本人打字才算 |
 | `!remember [PROJ-04] 共同 內容` | 存一則專案記憶，之後的任務會帶上 |
 | `!remember 共同 取代 M0001 新內容` | 更正舊記憶。舊的會停用，之後追問時也不再帶入用過它的舊答案 |
+| `待辦` | 列出等你決定的事（`todo` 設為 `true` 才有），見[下面](#不漏掉事情) |
 | `!status`、`!cancel JOB-0001`、`!help` | 查狀態、取消、看完整用法 |
 
-在同一個討論串追問，助手會看到前面的問答。結果的標題會寫用了哪個模型，例如 `Codex（gpt-6.3-astra）`。
+在同一個討論串追問，助手會看到前面的問答。結果的標題會寫用了哪個模型，例如 `Codex（gpt-6.3-astra）`。缺少必要的材料時，助手會先寫「缺資料：」，不會硬猜。
 
-下面幾項預設關閉，在 `service.json` 打開才有：
+其他功能預設都是關的，在 `service.json` 打開才有。建議先用基本的，需要哪一項再開。
 
 | 設定 | 開啟後 |
 |---|---|
+| `thread_context` | 助手看得到同一串裡你和其他 AI 說過的話，不用重貼。在討論串裡只打 `codex claude`，就是叫他們看完這串再回答 |
 | `acceptance_check` | 任務裡寫「驗收：1. … 2. …」，完成後由另一位助手逐條檢查。結論有通過、不通過、無法判斷三種，引用的依據對不上成果就不算通過 |
 | `catch_up` | 重新連線後，補跑離線時最近 30 分鐘的派工，更早的只通知。緊急停止期間的一律不跑 |
+| `todo` | 打「待辦」，列出失敗的工作、錯過的派工和等你確認的記憶 |
+| `alarm` | 電腦 15 分鐘沒有回應，就寄信給你 |
+| `share_folder` | 把共同記憶、工作紀錄和待辦清單寫成文字檔，給雲端的 AI 讀 |
+| `mail_assistant` | 寄信叫不會看 Slack 的 AI，例如 Muse |
+| `wake_assistant` | 叫醒 Claude Duet，讓它直接回在討論串 |
+| `callback_origin` | AI 派的工作全部做完後，通知派工的那位回來看結果、向你回報 |
 | `handoff_card` | `!card JOB-0001` 產生交接卡；`!handoff JOB-0001 Scout 30` 交給另一位助手，30 分鐘內沒有回執就顯示逾時 |
-| `thread_context` | 助手看得到同一串裡你和其他 AI 說過的話，不用重貼。在討論串裡只打 `codex claude`，就是叫他們看完這串再回答 |
-| `callback_origin` | 工作、統整和獨立驗收結束後，向原派工助手寄信或在原串提示它回報。是否真的回覆，需另看原串 |
-| `share_folder` | 把共同記憶、最近工作總覽（`recent-activity.txt`）和每件工作的紀錄寫成文字檔，見下一節 |
-| `mail_assistant` | 寄信叫不會看 Slack 的 AI，見下一節 |
+| `secretaries` | `!desk [PROJ-04] Scout --discuss 題目` 先收其他秘書的意見再派工，最後由接題的那位回報。見[三位秘書如何接力](docs/secretary-desk.md) |
 
-## 讓其他 AI 也知道進度
+## 讓雲端的 AI 一起做
 
-Claude Code、Codex、Antigravity 在同一台電腦上，共用同一份記憶和前文。Muse、ChatGPT 這類在雲端的 AI 看不到你的電腦，所以多了兩個做法。
+Claude Code、Codex、Antigravity 在同一台電腦上，共用同一份記憶和前文。Muse、Dots、Claude Duet 在雲端，看不到你的電腦，所以要分別處理兩件事：怎麼知道進度，怎麼叫得動。
 
-**共用資料夾。** `share_folder` 填一個已經存在的資料夾，例如 Google Drive 電腦版裡的資料夾，再請你的 AI 去那裡讀：
+### 共用資料夾：讓它們知道進度
+
+`share_folder` 填一個已經存在的資料夾，例如 Google Drive 電腦版裡的資料夾，再請你的 AI 去那裡讀：
 
 - `shared-memory.txt`：你用 `!remember` 存給大家的記憶。某位助手專屬的、看起來像聯絡資料的，都不會寫進去。
-- `recent-activity.txt`：最近 20 件工作的總覽（由新到舊），含編號、狀態、派工人、專案、驗收結論、摘要與檔案路徑。雲端秘書讀一個檔案就能掌握進度。
+- `recent-activity.txt`：最近 20 件工作的總覽，含狀態、派工人、摘要和檔案位置。
 - `jobs/2026-12/JOB-0001.txt`：每件工作一份，接到時寫題目，做完補上答案。用到專屬記憶的答案只寫「存在擁有者的電腦」。
+- `todo.txt`：等你決定的事。要同時打開 `todo` 才有。
 
 這些檔案只寫不讀，改了也不會改到記憶。上傳由雲端硬碟的程式負責，Agent Desk 不知道傳上去了沒有。
 
-**寄信叫人與原派工回呼。** 有些 AI 看不到 Slack 通知，但會處理你寄給它的信，例如 Muse。設好 `mail_assistant` 之後，在 Slack 說「叫 Muse 看這版」，它就會收到一封信，裡面有那則訊息的連結，再自己回到同一串。
-和其他助手一起叫的時候，會等大家都回完才寄，由它最後統整。叫不到就改由電腦上的助手統整。
-如果同時打開 `callback_origin`，當這位助手自己派工作給本機、且所有工作（含統整與驗收）都完成後，也會自動寄出回呼信通知它回來整理並向你回報；其他監聽 Slack 的助手則會在最終回覆附上回呼提示（誰派的就通知誰，避免誤 ping 或打擾其他人）。
+### 叫得動：三種 AI，三種方法
 
-**怎麼確認真的有回報？** 用獨立 Slack 帳號的助手會收到原串提及。若 Duet 和你共用帳號，程式只會在訊息中標出 Duet 的名字，這一步不會啟動外部助手。請核對原串中另一則由該助手送出的回答。寄信模式另比對同一串的 `MAIL` 編號。共用資料夾的寫入、雲端同步和助手讀取要分別驗證。
+| 對方 | 怎麼叫 | 設定 |
+|---|---|---|
+| 有自己的 Slack 帳號，被點名就會回，例如 Dots | 在 Slack 直接 @ 它 | 不用 |
+| 看不到 Slack 通知，但會處理你寄的信，例如 Muse | 說「叫 Muse 看這版」，Agent Desk 替你寄一封信給它 | `mail_assistant` |
+| 可以設排程任務，例如 Claude Duet | 說「叫 Duet 看這版」，Agent Desk 啟動它的任務 | `wake_assistant`，步驟見[叫醒 Claude Duet](docs/wake-claude.md) |
+
+和電腦上的助手一起叫的時候，Duet 會同時作答，統整的人最多等它五分鐘。寄信叫的那位最後才回，由它統整大家的意見。叫不到就改由電腦上的助手統整。
+
+**寄信的設定。** 填好下面這段，`delegate` 是 `delegates` 裡已啟用的一位：
 
 ```json
 "mail_assistant": {"delegate": "Muse", "address": "你的 AI 的收信地址", "slack_site": "https://你的工作區.slack.com"}
 ```
 
-`delegate` 是 `delegates` 裡已啟用的一位。填好後，自己開 PowerShell 執行這行，照畫面做，大約五分鐘：
+再自己開 PowerShell 執行這行，照畫面做，大約五分鐘：
 
 ```powershell
 .\.venv\Scripts\python.exe mail_setup.py setup
 ```
 
-寄信的是你自己 Google 帳號裡的一個小程式，只有寄信權限、不能讀信，內容和收件人都寫死，每天最多 30 封。Agent Desk 手上只有叫它寄這封信的鑰匙，存在 Windows 認證管理員。
+寄信的是你自己 Google 帳號裡的一個小程式，只能寄信、不能讀信，內容和收件人都寫死，每天最多 30 封。Agent Desk 手上只有叫它寄這封信的鑰匙，存在 Windows 認證管理員。
+
+### 誰派的，做完就通知誰
+
+打開 `callback_origin` 之後，允許的 AI 自己派出去的工作全部結束（含統整和驗收），Agent Desk 會通知它一次，請它讀完成果、回來向你回報。Muse 用寄信，Duet 用啟動任務，其他助手在最後一則結果裡點名。
+
+這只代表通知送出去了。它有沒有真的回報，要看原串裡有沒有它自己的訊息，開頭會有同一個 `MAIL` 或 `WAKE` 編號。
+
+## 不漏掉事情
+
+**待辦。** 打開 `todo`，在 Slack 打「待辦」，會列出：
+
+- 失敗、逾時或中斷的工作
+- 電腦關機時錯過的派工，留 7 天
+- 沒有結論或卡住的討論，留 7 天
+- AI 提議、你還沒決定要不要記的事
+
+照編號回一句就好，例如 `重跑 W0001`、`略過 JOB-0174`、`收下 P0003 共同`、`其他不要`。有新的事，每天最多提醒一次。
+同時設了 `share_folder` 的話，清單也會寫成 `todo.txt`，你可以在 Muse 或 Duet 自己的 App 裡請它唸給你聽。要決定還是得由你在 Slack 回，因為 AI 沒辦法證明那是你說的。
+
+**停機通知。** 電腦關機的時候，它自己沒辦法告訴你。打開 `alarm`，Agent Desk 每 5 分鐘向你 Google 帳號裡的寄信小程式報到一次。15 分鐘沒有報到，小程式就寄信給你，恢復時再寄一封。要先設好上面的寄信，再執行：
+
+```powershell
+.\.venv\Scripts\python.exe mail_setup.py alarm
+```
+
+**討論不會卡住。** 用 `!desk` 徵詢意見，時間到了還有人沒回，就用已經收到的意見做結論，寫明缺了誰。一個意見都沒有，就說沒有結論。
 
 ## 叫 AI 幫你裝
 
@@ -213,14 +247,21 @@ powershell -ExecutionPolicy RemoteSigned -File .\install.ps1
 | 執行到一半重開機 | 標成中斷並通知，不重跑 | `test_recover_never_reruns` |
 | 「已接單」貼不出去 | 不執行 | `test_failed_ack_and_cancel_never_run` |
 | Slack 沒回應，不知道訊息貼出去沒有 | 先查有沒有貼過，不貼第二次 | `test_ambiguous_send_is_reconciled_not_duplicated` |
-| 冒名、其他 App、編輯過的訊息 | 不收 | `test_only_plain_owner_messages_dispatch`、`test_identity_rules_match_live_messages` |
+| 冒名、其他 App、編輯過的訊息 | 不能啟動新派工。已受邀的 Slack 秘書可編輯完成同一則回報或意見 | `test_only_plain_owner_messages_dispatch`、`test_delayed_edited_bot_only_a_receipt` |
+| 秘書少回一份意見 | 時間到了用現有意見結案，寫明缺誰。沒有意見就沒有結論 | `test_late_discussion_ends_with_the_opinions_there_are`、`test_no_opinion_at_all_is_no_conclusion` |
+| 有人代替別人回報 | 不算數，案件不會結束 | `test_signatures_order_replay_and_scope` |
+| 新串接手或撤回原始記憶 | 同專案可接續，撤回後不再引用相關成果 | `test_cross_thread_scope_revocation_and_fresh` |
 | 逾時或取消 | 連同子程序一起結束 | `test_timeout_and_cancel_end_the_whole_tree` |
 | 驗收者說通過，但漏項或引用了不存在的文字 | 改判「無法判斷」 | `test_missing_extra_duplicate_and_fake_quotes` |
 | 用到個別記憶的成果 | 不交給別家助手，也不能交接 | `test_private_memory_never_reaches_the_checker`、`test_only_public_finished_work_and_known_recipients` |
 | 別的 App、別的討論串或逾時後的回執 | 不算接手 | `test_receipts_have_no_dispatch_or_closure_authority`、`test_timeout_persists_across_restart` |
 | 緊急停止期間有人派工 | 恢復後也不跑 | `test_after_emergency_stop_nothing_runs` |
 | 寄信途中斷線或重開機 | 不會寄第二封 | `test_same_message_twice_and_restart`、`test_script` |
-| 寄信去叫的 AI 在回覆裡又點名別人 | 只結案，不派新工作 | `test_answer_closes_and_starts_nothing` |
+| 寄信或叫醒的 AI 在回覆裡又點名別人 | 只結案，不派新工作 | `test_answer_closes_and_starts_nothing`、`test_an_answer_starts_nothing_whatever_it_says` |
+| 啟動 Duet 之後斷線，不知道有沒有成功 | 當作已經叫了，不叫第二次 | `test_what_every_answer_means` |
+| 電腦關機時錯過的派工 | 放進待辦，你說要才跑，而且只跑一次 | `test_kept_then_run_once` |
+| 別的 AI 冒用「收下」「重跑」 | 不理會，只有你本人打的才算 | `test_exact_words_from_the_owner_only` |
+| 電腦停掉又恢復 | 停一次寄一封，恢復再寄一封，不會一直寄 | `test_outage_mail` |
 | 撤回一則記憶 | 用過它的答案也從共用資料夾拿掉 | `test_forgotten_memory_takes_the_answer_back` |
 
 測試用假的 Slack 和假的 CLI，不需要 token、連線或登入：
@@ -238,15 +279,15 @@ powershell -ExecutionPolicy RemoteSigned -File .\install.ps1
 
 ## 已知限制
 
-第一次檢查六位助手的分工，可以用 `python -m unittest tests.test_e2e_flow tests.test_callback`。這些測試會建立暫存資料庫並模擬外部服務。要驗證實際接手，請依照[實機驗收清單](docs/e2e-checklist.md)記錄原派工者、原串回覆及雲端讀回結果。
-
-- 目前只在一台電腦上跑過。從下載到離線檢查，用全新的一份試過；還沒有用全新的 Slack App 從頭到尾裝過一次。驗收和交接的實際使用次數也還很少，主要證據是上面的測試。
-- `thread_context`、`share_folder`、`mail_assistant` 已跑過自動測試，也接上模擬的 Slack、用真的 CLI 走過完整流程；新增的 `callback_origin` 與 `recent-activity.txt` 目前已由自動測試與離線示範涵蓋。各項選用功能尚未接上真的 Slack、雲端硬碟和信箱，實測步驟見 [docs/e2e-checklist.md](docs/e2e-checklist.md)。
+- 目前只在一台電腦上跑過。從下載到離線檢查，用全新的一份試過；**還沒有用全新的 Slack App 從頭到尾裝過一次**。裝的時候卡住，歡迎開 issue。
+- 選用功能主要靠自動測試。`thread_context`、`share_folder`、`mail_assistant` 另外接上模擬的 Slack、用真的 CLI 走過完整流程。`todo`、`alarm`、`wake_assistant`、`callback_origin`、`secretaries` 在這個公開版只有自動測試和離線示範，還沒有接上真的 Slack、信箱和 Claude 任務。自己要驗證時，可以照[實機驗收清單](docs/e2e-checklist.md)。
 - 只支援 Windows，結束程式和 token 存放都用 Windows 功能。
 - 派出去的 CLI 沒有工具，不會上網、讀檔或改檔，只根據訊息內容回答，所以材料要寫進訊息。
 - 附的 Slack 設定只支援公開頻道。就算頻道裡只有你，同一個工作區的其他成員也能搜尋、查看和加入，所以最好用只有自己的工作區。私人頻道要自己加 `groups:history` 權限和 `message.groups` 事件。
 - 指令和結果都會貼在頻道裡。只有用到某位助手專屬記憶的答案不會貼出來，頻道只看到完成通知，全文存在本機。
-- 叫不叫得醒雲端的 AI，要看對方的產品。Agent Desk 只能寄信，不保證對方會處理，也不保證多久。
+- 叫不叫得醒雲端的 AI，要看對方的產品。Agent Desk 只能送出請求，不保證對方會處理，也不保證多久。有些 AI 會先要求你本人確認。
+- `wake_assistant` 用的是 Claude 排程任務的 API 觸發，Anthropic 改了做法就可能失效。
+- 停機通知靠你的 Google 帳號執行小程式。Google 停用它或額度用完時，就不會寄信。
 - 自然語言派工遇到不明確的訊息，會多用一次 CLI 判讀。
 - CLI 的登入可能會過期。任務會失敗並回報，處理方法見 [docs/troubleshooting.md](docs/troubleshooting.md)。
 - 介面文字目前只有繁體中文。
@@ -264,16 +305,9 @@ Agent Desk 使用你自己安裝、登入的官方 CLI，登入資料由各 CLI 
 
 ## 關於這個專案
 
-作者是 [enzo9355](https://github.com/enzo9355)。程式碼主要由 Claude Code、Codex 和 Antigravity 撰寫與補強，需求、取捨和驗收由作者負責。
+作者是 [enzo9355](https://github.com/enzo9355)，負責需求、取捨和驗收。程式碼主要由 Claude Code、Codex 和 Antigravity 撰寫，分工寫在 [CONTRIBUTORS.md](CONTRIBUTORS.md)。
 
-### Contributors
-
-完整分工與說明請見 [CONTRIBUTORS.md](CONTRIBUTORS.md)：
-
-- **enzo9355** — 作者、需求、架構取捨、安全原則與驗收
-- **Claude Code** — 初始核心服務、測試與本機 CLI 整合
-- **Codex** — 核心模組、安全檢查與自動化測試
-- **Antigravity** — 原派工回呼閉環（`callback_origin`）、`recent-activity.txt` 即時總覽、9 步離線示範、重繪 [flow.png](docs/images/flow.png)、六助手整合測試、真實環境 E2E 驗收清單與跨時區 CI 修正
+「待辦」的想法來自 [MiceCrew](https://github.com/micecrew/MiceCrew)，只參考想法，沒有使用它的程式碼。
 
 這是個人專案，和 Slack 官方無關，也沒有經過 Slack 審核或支持。
 
@@ -288,11 +322,14 @@ You say something in Slack. Claude Code, Codex and Antigravity on your own Windo
 - **Dispatch:** `!task`, `!council` (independent answers, then a synthesis) or plain language. Other AI assistants can dispatch too, if you allow-list their Slack user ID and app ID.
 - **Install with an AI assistant:** ask it to clone this repository and follow [`skills/install-slack-agent-desk/SKILL.md`](skills/install-slack-agent-desk/SKILL.md) in full. You create the Slack App, enter the tokens and confirm the install yourself. Never paste a token into a chat.
 - **Try it:** `python demo.py` plays a scripted story through the real dispatch rules. No token, sign-in, network or package needed.
+- **A desk for secretaries (opt-in):** `!desk` collects the opinions of your other assistants first, hands the work to a local CLI, and lets the assistant that took the question report back. When time runs out it concludes with the opinions it has and names who is missing. Try `python demo.py --desk`; see [the walkthrough](docs/secretary-desk.md).
 - **Checks and handoffs (opt-in):** a second assistant checks a result against criteria fixed at dispatch, and the service downgrades a "pass" whose quoted evidence is not in the result. Requests missed while offline are picked up if recent, reported if old. Handoffs stay open until the named assistant sends a numbered receipt.
 - **Safety:** allow-listed senders, hourly limits, de-duplication by Slack message, no automatic re-run, a persistent emergency stop, CLIs started with no tools or in a read-only sandbox, a minimal child environment, and redaction of common token formats.
 - **Memory:** shared, per-project and per-assistant notes. Assistants can only suggest; the owner approves.
-- **Shared context (opt-in):** jobs can read the rest of the Slack thread; approved shared memories, a `recent-activity.txt` digest of the latest 20 jobs, and one text file per job can be written to a folder in your cloud drive for assistants that cannot see this computer.
-- **Originating-secretary callback & mail wakeup (opt-in):** a send-only script in your own Google account mails an assistant that ignores Slack; asked together with others, it answers last and sums up. With `callback_origin`, once a delegate's dispatched work ends (including council synthesis and acceptance checks), Agent Desk notifies that originating delegate to read the result and report back to the owner. `thread_context`, `share_folder`, and `mail_assistant` are covered by automated tests and one full run with real CLIs against a simulated Slack; `callback_origin` and `recent-activity.txt` are covered by automated tests and `demo.py`, not yet with a real Slack, drive or mailbox.
+- **Shared context (opt-in):** jobs can read the rest of the Slack thread; approved shared memories, a digest of the latest 20 jobs, one text file per job and the waiting list can be written to a folder in your cloud drive for assistants that cannot see this computer.
+- **Reaching assistants that ignore Slack (opt-in):** a send-only script in your own Google account mails one of them (Muse, for example); another (Claude Duet) is woken through its own scheduled task, which you write yourself ([guide, in Chinese](docs/wake-claude.md)). With `callback_origin`, the assistant that handed out the work is called once when all of it has ended.
+- **Nothing gets lost (opt-in):** the waiting list shows failed jobs, requests missed while the computer was off, unfinished discussions and memory proposals. Only the owner can settle an item, and one item runs again once. If the computer goes silent for 15 minutes, the Google script mails you.
+- **How far this is tested:** automated tests cover everything. Thread context, shared files and mail also ran once with real CLIs against a simulated Slack. The newer options have not yet been used with a real Slack, mailbox or Claude task in this public version.
 - **Limits:** Windows only, public channels by default, Traditional Chinese interface, and the CLIs intentionally run tool-less (text-in/text-out deliberation and review desk; they cannot browse, read or edit files).
 - **Terms:** the service starts the official CLIs you installed and signed in to. It never reads their login tokens. No vendor has reviewed or approved this project, so check each vendor's terms yourself. It is not created by, affiliated with, or supported by Slack Technologies, LLC.
 - **Authorship:** most of the code was written and refined by AI assistants (Claude Code, Codex and Antigravity) under the author's direction and review.

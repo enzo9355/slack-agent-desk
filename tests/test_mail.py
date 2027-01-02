@@ -273,8 +273,8 @@ class Last(MailBase):
 
     def test_reply_shape(self):
         parse = lambda **d: intent.parse_reply(json.dumps(dict(d, dispatch=True)))
-        self.assertEqual(parse(mode="task", assistants=[], mail=True), ("task", (), True))
-        self.assertEqual(parse(mode="council", assistants=["codex"], mail=True), ("task", ("codex",), True))
+        self.assertEqual(parse(mode="task", assistants=[], mail=True), ("task", (), ("mail",)))
+        self.assertEqual(parse(mode="council", assistants=["codex"], mail=True), ("task", ("codex",), ("mail",)))
         for bad in (dict(mode="task", assistants=[]), dict(mode="task", assistants=[], mail="yes"),
                     dict(mode="council", assistants=["codex"], mail=False)):
             with self.assertRaises(ValueError, msg=bad):
@@ -341,9 +341,39 @@ class Script(unittest.TestCase):
 const mails=[], props={}; let broken=false;
 const ContentService={MimeType:{JSON:1},createTextOutput:t=>({setMimeType:()=>t})};
 const LockService={getScriptLock:()=>({tryLock:()=>true,releaseLock:()=>{}})};
-const PropertiesService={getScriptProperties:()=>({getProperties:()=>({...props}),setProperty:(k,v)=>{props[k]=v},deleteProperty:k=>{delete props[k]}})};
+const PropertiesService={getScriptProperties:()=>({getProperties:()=>({...props}),getProperty:k=>k in props?props[k]:null,setProperty:(k,v)=>{props[k]=v},deleteProperty:k=>{delete props[k]}})};
+let triggers=[{h:'other'},{h:'watch'}];
+const ScriptApp={getProjectTriggers:()=>triggers.map(t=>({t,getHandlerFunction:()=>t.h})),deleteTrigger:x=>{triggers=triggers.filter(t=>t!==x.t)},
+  newTrigger:h=>({timeBased:()=>({everyMinutes:m=>({create:()=>{triggers.push({h,m})}})})})};
+const Session={getEffectiveUser:()=>({getEmail:()=>'owner@example.com'}),getScriptTimeZone:()=>'UTC'};
+const Utilities={formatDate:d=>d.toISOString()};
 const MailApp={sendEmail:(...a)=>{if(broken)throw 1;mails.push(a)},getRemainingDailyQuota:()=>99};
 """
+
+    def run_script(self, body):
+        out = subprocess.run(["node", "-"], input=body.encode("utf-8"), capture_output=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr.decode("utf-8", "replace"))
+        return json.loads(out.stdout.decode("utf-8"))
+
+    def test_outage_mail(self):
+        link = mail.link(SITE, CHANNEL, ROOT, "1798556943.531689")
+        got = self.run_script(self.HARNESS + setup.script(ON["mail_assistant"], "K" * 43) + "const LINK=" + json.dumps(link) + """;
+const ask=o=>JSON.parse(doPost({postData:{contents:JSON.stringify(o)}})), key='K'.repeat(43), r={};
+const quiet=m=>{props.beat=String(Date.now()-m*6e4)};
+watch(); r.never=mails.length; r.off=ask({key,beat:true}); r.nokey=ask({key:'x',beat:true});
+install(); r.triggers=triggers; r.hello=mails.length; r.on=ask({key,beat:true}); quiet(14); watch(); r.fine=mails.length;
+quiet(16); broken=true; try{watch()}catch(x){} broken=false; r.unsent='alarm:sent' in props;
+watch(); watch(); r.alarm=mails.length; r.mail=mails[1]; r.back=ask({key,beat:true}); ask({key,beat:true}); r.after=mails.length; r.last=mails[2];
+quiet(16); watch(); r.second=mails.length;
+r.ask=ask({key,id:'MAIL-0001',link:LINK}); r.kept='beat' in props && 'alarm:on' in props;
+console.log(JSON.stringify(r));""")
+        self.assertEqual((got["never"], got["off"], got["nokey"]["error"]), (0, {"ok": True, "watching": False}, "denied"))
+        self.assertEqual(got["triggers"], [{"h": "other"}, {"h": "watch", "m": 5}])
+        self.assertEqual((got["hello"], got["on"]["watching"], got["fine"], got["unsent"]), (1, True, 1, False))
+        self.assertEqual((got["alarm"], got["after"], got["second"]), (2, 3, 4))       # once per silence, once when it is back
+        self.assertEqual(got["mail"][:2], ["owner@example.com", "[Agent Desk 警報] 電腦上的 Agent Desk 停了"])
+        self.assertIn("恢復", got["last"][1])
+        self.assertEqual((got["ask"]["ok"], got["kept"]), (True, True))
 
     def test_script(self):
         link = mail.link(SITE, CHANNEL, ROOT, "1798556943.531689")
@@ -354,12 +384,10 @@ r.junk=ask('nope'); r.nokey=ask({...good,key:''}); r.ping=ask({key:good.key,ping
 r.bad=[{link:'https://evil.example/archives/C1/p1798556943531689'},{link:LINK+'\\nBcc: a@b.c'},{id:'MAIL-1\\nX'},{link:LINK+'&x=1'}].map(x=>ask({...good,...x}).error);
 r.before=mails.length; broken=true; r.broken=ask(good).error; broken=false;
 r.first=ask(good); r.again=ask({...good,id:'MAIL-0002'}); r.count=mails.length; r.mail=mails[0];
-for(let i=0;i<29;i++) props['x'+i]=String(Date.now());
+for(let i=0;i<29;i++) props[String(1797000000000000+i)]=String(Date.now());
 r.limit=ask({...good,link:LINK.replace('531689','531690')}).error;
 console.log(JSON.stringify(r));"""
-        out = subprocess.run(["node", "-"], input=body.encode("utf-8"), capture_output=True, timeout=30)
-        self.assertEqual(out.returncode, 0, out.stderr.decode("utf-8", "replace"))
-        got = json.loads(out.stdout.decode("utf-8"))
+        got = self.run_script(body)
         self.assertEqual((got["junk"]["error"], got["nokey"]["error"], got["ping"]["left"]), ("bad", "denied", 99))
         self.assertEqual((set(got["bad"]), got["before"], got["broken"]), ({"bad"}, 0, "mail"))
         self.assertEqual((got["first"]["ok"], got["again"]["repeated"], got["count"], got["limit"]), (True, True, 1, "limit"))
@@ -367,6 +395,53 @@ console.log(JSON.stringify(r));"""
         self.assertEqual((to, subject), ("pilot@example.com", "[Agent Desk] MAIL-0001｜請到 Slack 回覆"))
         self.assertIn(link, text)
         self.assertIn("[Pilot] MAIL-0001｜", text)
+
+
+class Alarm(Base):
+    """Signs of life to the script, which mails the owner when they stop."""
+    def loop(self, *answers, state="connected"):
+        """Run the loop once per answer. Returns the pauses between them."""
+        waits, answers, asked = [], list(answers), []
+
+        def call(data):
+            asked.append(data)
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        def wait(seconds):
+            waits.append(seconds)
+            if not answers or state != "connected":
+                svc.halt.set()
+        svc = s.Service(ON, self.store, None, Mock(), self.root / "stop", clock=lambda: self.now, alarm=call)
+        svc.slack_state = state
+        with patch.object(svc.halt, "wait", wait):
+            svc.alarm_loop()
+        self.assertTrue(all(a == {"beat": True} for a in asked))
+        return waits, len(asked)
+
+    def test_signs_of_life(self):
+        # Never 15 minutes apart, also before it is set up, or setting it up would end in a false alarm.
+        self.assertEqual(self.loop(dict(ok=True, watching=True), dict(ok=False, error="bad"), dict(ok=True, watching=False),
+                                   TimeoutError(), ValueError(), LookupError()), ([300, 300, 300, 60, 60, 60], 6))
+        self.assertEqual(self.rows("SELECT problem FROM alarm"), [("LookupError",)])
+        self.loop(dict(ok=True, watching=True))
+        self.assertEqual(self.rows("SELECT at,problem FROM alarm"), [(self.now, None)])
+
+    def test_silent_while_slack_is_down(self):
+        self.assertEqual(self.loop(dict(ok=True, watching=True), state="connecting"), ([10], 0))
+
+    def test_only_when_switched_on(self):
+        self.addCleanup(config)
+        with self.assertRaises(ValueError):
+            config(alarm=True)              # the script belongs to mail_assistant
+        self.assertIs(config(mail_assistant=HELPER, alarm=True)["alarm"], True)
+        for alarm, threads in ((None, 0), (mail.call, 1)):
+            svc = s.Service(ON, self.store, None, Mock(), self.root / "stop", alarm=alarm)
+            with patch.object(s.threading, "Thread") as thread:
+                svc.start_threads()
+            self.assertEqual(sum(c.kwargs.get("name") == "alarm" for c in thread.call_args_list), threads)
 
 
 class Setup(unittest.TestCase):

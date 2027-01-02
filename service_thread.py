@@ -11,6 +11,7 @@ import re
 
 import service_catchup as catchup
 import service_memory as mem
+import service_todo as todo
 import service_workers as sw
 
 TS = re.compile(r"[0-9]{10}\.[0-9]{6}")
@@ -53,6 +54,8 @@ def render(messages, jobs, worker, cfg, clean):
     for i, m in enumerate(messages):
         who, text = speaker(m, cfg), m.get("text")
         if who is None or m["ts"] in jobs or not isinstance(text, str) or COMMAND.match(text.strip()):
+            continue
+        if who == "使用者" and cfg.get("todo") is True and todo.wants(text):
             continue
         text = sw.scrub(clean(text)).strip()
         if text:

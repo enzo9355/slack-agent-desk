@@ -21,11 +21,23 @@ def run():
 
 
 class Demo(unittest.TestCase):
+    def test_desk_has_real_state_transitions_without_network(self):
+        lines = []
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(socket.socket, "connect", side_effect=AssertionError("network")), \
+                patch("subprocess.Popen", side_effect=AssertionError("process")):
+            demo.play_desk(tmp, lines.append)
+        text = "\n".join(lines)
+        self.assertIn("本機工作數為 0", text)
+        self.assertIn("待原秘書回報", text)
+        self.assertIn("原串已回報", text)
+        self.assertIn("下一步 分列兩個欄位", text)
+
     def test_story_is_offline_and_repeatable(self):
         text = run()
         self.assertEqual(text, run())
         steps = re.split(r"\n━━ ", text)
-        self.assertEqual(len(steps), 10)
+        self.assertEqual(len(steps), 11)
         self.assertIn("沒有執行", steps[2])
         self.assertNotIn("資料夾清空", steps[2])
         self.assertIn("任務數：1 → 1", steps[3])
@@ -42,6 +54,8 @@ class Demo(unittest.TestCase):
         self.assertIn("M0001 仍在 shared-memory.txt：False", steps[9])
         self.assertIn("引用 M0001 的統整答案仍在 recent-activity.txt：False", steps[9])
         self.assertIn("引用 M0001 的統整答案仍在 JOB-0007.txt：False", steps[9])
+        self.assertIn("錯過的派工 1", steps[10])
+        self.assertIn("W0001 已重跑，新編號 JOB-0008", steps[10])
 
     def test_readme_excerpt_matches(self):
         text = run()

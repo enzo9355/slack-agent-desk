@@ -1,6 +1,7 @@
 """Offline demo: the real dispatch rules with a pretend Slack and pretend CLIs.
 
     python demo.py
+    python demo.py --desk
 
 Needs no token, account, network or package. The Slack messages and the CLI answers are written in
 this file. The decisions come from the same code the service runs: identity checks, catch-up,
@@ -14,14 +15,16 @@ from pathlib import Path
 
 import service as s
 import service_catchup as catchup
+import service_desk as desk
 import service_mail as mail
+import service_progress as progress
 import service_share as share
 import service_workers as sw
 
 OWNER, CHANNEL = "U0OWNER", "C0DEMO"
 CFG = s.check_config(dict(
     team="T0DEMO", app="A0ROUTER", owner=OWNER, bot_user="U0ROUTER", channels=[CHANNEL], ack_on_accept=True,
-    acceptance_check=True, catch_up=True, handoff_card=True, callback_origin=True,
+    acceptance_check=True, catch_up=True, handoff_card=True, callback_origin=True, todo=True,
     mail_assistant=dict(delegate="Muse", address="muse@example.com", slack_site="https://demo.slack.com"),
     delegates=[
         dict(name="Scout", user="U0SCOUT", app="A0SCOUT", enabled=True, per_hour=6),
@@ -50,7 +53,10 @@ class PretendSlack:
 
     def chat_postMessage(self, *, channel, thread_ts, text, blocks, **_):
         ts = f"{self.clock() + len(self.messages) / 1000:.6f}"
-        self.messages.append(dict(ts=ts, thread_ts=thread_ts, user=CFG["bot_user"], text=blocks[0]["text"]))
+        body = blocks[0]["text"]
+        if isinstance(body, dict):
+            body = body["text"]
+        self.messages.append(dict(ts=ts, thread_ts=thread_ts, user=CFG["bot_user"], text=body))
         return dict(ok=True, ts=ts, channel=channel)
 
     def conversations_history(self, **_):
@@ -207,9 +213,63 @@ def play(folder, out=print):
     out(f"引用 M0001 的統整答案仍在 recent-activity.txt：{('採用方案 A' in after_recent)}")
     out(f"引用 M0001 的統整答案仍在 JOB-0007.txt：{('採用方案 A' in job_file)}")
 
+    d.title("10. 打「待辦」，看還有什麼等你決定")
+    d.say("待辦")
+    d.say("重跑 W0001")
+    d.work("claude", "1. 回覆客戶來信\n2. 下午三點前交週報")
+
+
+def play_desk(folder, out=print):
+    """A separate scenario with synthetic Slack, inbox, operator and worker responses."""
+    d = Demo(folder, out)
+    cfg = s.check_config(dict(
+        team=CFG["team"], app=CFG["app"], owner=OWNER, bot_user=CFG["bot_user"], channels=[CHANNEL],
+        profiles=CFG["profiles"], ack_on_accept=True, share_folder=str(folder),
+        delegates=[dict(name="Scout", user="U0SCOUT", app="A0SCOUT", enabled=True),
+                   dict(name="Pilot", user=OWNER, app="A0PILOT", enabled=True),
+                   dict(name="Relay", user=OWNER, app="A0RELAY", enabled=True, tag_required=True)],
+        secretaries={"Scout":"slack", "Pilot":"mail", "Relay":"read_only"},
+        mail_assistant=dict(delegate="Pilot", address="demo@example.com", slack_site="https://demo.slack.com")))
+    d.router.cfg = cfg
+
+    def advance():
+        d.now += 5
+        desk.tick(d.store, cfg, d.now, s.Command, mail, "mail")
+        d.deliver()
+
+    out("離線示範。Slack、郵件、助手回覆與人工確認皆為模擬，狀態變更由正式程式執行。")
+    d.title("1. 先向兩位秘書徵詢意見")
+    d.say("!desk [PROJ-04] Scout --discuss 試算公式 12×3 與 12×3＋5 為何不同？運費每張訂單 5 元。")
+    root = d.slack.messages[0]["ts"]
+    advance()
+    advance()
+    with d.store.tx() as db:
+        version = desk.version(db, cfg)
+    mail.step(d.store, cfg, d.now, send=lambda *_: ("sent", ""))
+    d.say(f"[Pilot] MAIL-0001｜!opinion D0001 v{version} 分列運費｜避免把小計當應付總額",
+          root, "Pilot", user=OWNER, app_id="A0PILOT")
+    advance()
+    out(f"只收到一個意見時，本機工作數為 {d.jobs()}。")
+    d.say(f"!confirm D0001 Relay v{version} 運費只計一次｜按訂單收費", root)
+    advance()
+    d.title("2. 本機交件，原秘書核對")
+    d.work("codex", "商品小計 36 元。每張訂單加運費 5 元，應付總額 41 元。")
+    advance()
+    advance()
+    with d.store.tx() as db:
+        out("派工完成後的狀態為 " + progress.LABEL[next(iter(desk.summary(db)))] + "。")
+    d.say(f"[Scout] !report D0001 v{version} 小計 36、應付 41｜12×3，加一次運費 5｜無｜分列兩個欄位",
+          root, "Scout", user="U0SCOUT", app_id="A0SCOUT")
+    d.title("3. 在另一個討論串找回結論")
+    d.say("!progress [PROJ-04] D0001")
+    with d.store.tx() as db:
+        assert desk.summary(db) == {"reported": 1}
+        assert db.execute("SELECT count(*) FROM memories").fetchone() == (0,)
+    out("只有一筆派工。已收到原秘書回報，沒有新增長期記憶。")
+
 
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        play(tmp)
+        (play_desk if "--desk" in sys.argv else play)(tmp)

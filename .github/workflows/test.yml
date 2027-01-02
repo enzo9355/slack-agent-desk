@@ -20,6 +20,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Demo needs no package
-        run: python demo.py
+        run: |
+          python demo.py
+          python demo.py --desk
       - run: python -m pip install --require-hashes -r requirements.txt
       - run: python -m unittest

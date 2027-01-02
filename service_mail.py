@@ -18,6 +18,7 @@ import re
 import urllib.error
 import urllib.request
 
+import service_desk as desk
 import service_council as council
 import service_memory as mem
 import service_workers as sw
@@ -44,7 +45,7 @@ MINE_ALL = "j.channel=m.channel AND j.origin_ts=m.origin_ts AND coalesce(j.role,
 READY = f"""(m.last=0 OR (
     NOT EXISTS(SELECT 1 FROM jobs j WHERE ((m.kind='callback' AND {MINE_ALL}) OR (m.kind!='callback' AND {MINE_ASK}))
                AND j.state IN ('queued','running','held'))
-    AND (m.kind='callback' OR m.awaited='' OR m.created<=?)
+    AND (m.kind='callback' OR (NOT {council.awaits_wake('m')} AND (m.awaited='' OR m.created<=?)))
     AND NOT EXISTS(SELECT 1 FROM outbox o WHERE o.channel=m.channel AND o.thread=m.thread
                    AND o.state IN ('pending','sending','uncertain'))))"""
 
@@ -214,49 +215,54 @@ def cancelled(db, channel, ts, kind="ask"):
     return bool(found) and (("chair", "cancelled") in found or all(state == "cancelled" for _, state in found))
 
 
+def outcome(db, channel, ts):
+    """Who has done what of the work that one message started, in one sentence."""
+    rows = db.execute(
+        f"SELECT j.task,role,worker,state,verdict,{mem.PUBLIC} FROM jobs j "
+        "WHERE j.channel=? AND j.origin_ts=? AND coalesce(j.role,'')!='intent' ORDER BY j.seq",
+        (channel, ts)).fetchall()
+    done_names, failed_names, verdicts, task_ids, any_private = [], [], [], [], False
+    for task, role, worker, state, verdict, pub in rows:
+        name = sw.NAMES[worker]
+        if state != "cancelled":
+            task_ids.append(task)
+        if role == "check":
+            if state == "done" and verdict:
+                verdicts.append(f"驗收：{verdict}")
+            elif state != "done":
+                verdicts.append(f"驗收：{state}")
+            if state == "done" and not pub:
+                any_private = True
+            continue
+        if role == "chair":
+            if state == "done":
+                done_names.append(f"{name}（統整）")
+            elif state != "cancelled":
+                failed_names.append(f"{name}（統整）")
+        elif state == "done":
+            done_names.append(name)
+        elif state != "cancelled":
+            failed_names.append(name)
+        if state == "done" and not pub:
+            any_private = True
+    parts = []
+    if done_names:
+        parts.append("、".join(dict.fromkeys(done_names)) + " 完成")
+    if failed_names:
+        parts.append("、".join(dict.fromkeys(failed_names)) + " 未完成")
+    parts.extend(verdicts)
+    summary = "，".join(parts) or "已無執行中的工作"
+    if task_ids:
+        summary += "（任務編號：" + "、".join(task_ids) + "）"
+    if any_private:
+        summary += "（部分成果涉及個別記憶，僅存本機）"
+    return summary
+
+
 def handover(db, n, who, where, channel, ts, awaited, spoke, kind="ask"):
     """The post that tells the last assistant who has answered and what is wanted from it."""
     if kind == "callback":
-        rows = db.execute(
-            f"SELECT j.task,role,worker,state,verdict,{mem.PUBLIC} FROM jobs j "
-            "WHERE j.channel=? AND j.origin_ts=? AND coalesce(j.role,'')!='intent' ORDER BY j.seq",
-            (channel, ts)).fetchall()
-        done_names, failed_names, verdicts, task_ids, any_private = [], [], [], [], False
-        for task, role, worker, state, verdict, pub in rows:
-            name = sw.NAMES[worker]
-            if state != "cancelled":
-                task_ids.append(task)
-            if role == "check":
-                if state == "done" and verdict:
-                    verdicts.append(f"驗收：{verdict}")
-                elif state != "done":
-                    verdicts.append(f"驗收：{state}")
-                if state == "done" and not pub:
-                    any_private = True
-                continue
-            if role == "chair":
-                if state == "done":
-                    done_names.append(f"{name}（統整）")
-                elif state != "cancelled":
-                    failed_names.append(f"{name}（統整）")
-            elif state == "done":
-                done_names.append(name)
-            elif state != "cancelled":
-                failed_names.append(name)
-            if state == "done" and not pub:
-                any_private = True
-        parts = []
-        if done_names:
-            parts.append("、".join(dict.fromkeys(done_names)) + " 完成")
-        if failed_names:
-            parts.append("、".join(dict.fromkeys(failed_names)) + " 未完成")
-        parts.extend(verdicts)
-        summary = "，".join(parts) or "已無執行中的工作"
-        if task_ids:
-            summary += "（任務編號：" + "、".join(task_ids) + "）"
-        if any_private:
-            summary += "（部分成果涉及個別記憶，僅存本機）"
-        return (f"📬 **{number(n)}**｜{who} 派出的工作已結束：{summary}。"
+        return (f"📬 **{number(n)}**｜{who} 派出的工作已結束：{outcome(db, channel, ts)}。"
                 f"換 {who}：請讀完這個討論串的成果，整理後向擁有者回報。原派工訊息：{where}")
     jobs = db.execute("SELECT worker,max(state='done') FROM jobs WHERE channel=? AND origin_ts=? "
                       "AND coalesce(role,'') NOT IN ('intent','chair','check') GROUP BY worker ORDER BY min(seq)",
@@ -278,10 +284,10 @@ def step(store, cfg, now, send=send):
         row = db.execute("SELECT id,channel,thread,origin_ts,note,tries,last,awaited,heard,"
                          f"coalesce((SELECT max(j.finished) FROM jobs j WHERE {MINE_ALL}),m.created),kind FROM mail m "
                          f"WHERE state='pending' AND retry<=? AND {READY} ORDER BY id LIMIT 1",
-                         (now, now - COMPANY)).fetchone()
+                         (now, now - council.WAKE_WAIT, now - COMPANY)).fetchone()
         if row:
             n, channel, thread, ts, note, tries, last, awaited, spoke, since, kind = row
-            if last and cancelled(db, channel, ts, kind):
+            if not desk.sendable(db, now, mail_id=n) or (last and cancelled(db, channel, ts, kind)):
                 db.execute("UPDATE mail SET state='cancelled' WHERE id=?", (n,))
                 if kind == "ask":
                     council.release(store, db, now)

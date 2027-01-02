@@ -32,6 +32,8 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
+import service_desk as desk
+import service_progress as progress
 import service_memory as mem
 import service_workers as sw
 import service_council as council
@@ -43,6 +45,8 @@ import service_handoff as handoff
 import service_mail as mail
 import service_share as share
 import service_thread as thread_text
+import service_todo as todo
+import service_wake as wake
 
 HOME = Path(__file__).resolve().parent
 CONFIG = HOME / "service.json"
@@ -54,6 +58,7 @@ VIEWS = DATA / "memory"         # read-only copies of the memories
 TASK_FOLDER, TASK_NAME = "\\SlackAgentDesk\\", "slack-agent-desk"     # same as install.ps1
 WORKERS = sw.WORKERS
 EVENT_TYPE = "agent_dispatch_reply"
+BEAT_EVERY = 300        # seconds between two signs of life to the alarm outside this computer
 TS = re.compile(r"[0-9]{10}\.[0-9]{6}")
 TASK_ID = sw.TASK_ID
 MSG_LIMIT = 11000      # Slack markdown blocks allow 12,000 characters per message.
@@ -118,11 +123,17 @@ def check_config(raw):
         if len({tuple(d[k] for k in keys) for d in cfg["delegates"]}) != len(cfg["delegates"]):
             raise ValueError("ambiguous delegate identity")
     mem.set_delegates((d["memory_scope"], d["name"]) for d in cfg["delegates"] if d["memory_scope"])
-    for key in ("acceptance_check", "catch_up", "handoff_card", "thread_context", "callback_origin"):
+    for key in ("acceptance_check", "catch_up", "handoff_card", "thread_context", "callback_origin", "todo", "alarm"):
         if type(cfg.setdefault(key, False)) is not bool:
             raise ValueError("config " + key)
     cfg["share_folder"] = share.check_folder(cfg.get("share_folder"))
     cfg["mail_assistant"] = mail.check_config(cfg.get("mail_assistant"), cfg["delegates"])
+    cfg["wake_assistant"] = wake.check_config(cfg.get("wake_assistant"), cfg["delegates"])
+    if cfg["wake_assistant"] and cfg["mail_assistant"] and cfg["wake_assistant"]["delegate"] == cfg["mail_assistant"]["delegate"]:
+        raise ValueError("config wake_assistant: already asked by mail_assistant")
+    if cfg["alarm"] and not cfg["mail_assistant"]:
+        raise ValueError("config alarm needs mail_assistant")
+    desk.validate(cfg, (cfg["mail_assistant"] or {}).get("delegate"))
     cfg["work_root"] = str(WORK)
     return cfg
 
@@ -150,10 +161,12 @@ def named(text, cfg):
                  if d["enabled"] and _names((d["name"], *d["aliases"])).search(text))
 
 
-def mail_reach(by, cfg):
-    """The name of the assistant that is asked by mail, or None when it is off or is the sender itself."""
-    who = (cfg.get("mail_assistant") or {}).get("delegate")
-    return who if who != by else None
+def outside(text, by, cfg):
+    """How to ask the assistants outside this computer that this text names: "wake", "mail" or both.
+    Empty when the feature is off. Nobody asks itself."""
+    there = named(text, cfg)
+    return tuple(way for way in intent.OUTSIDE if (cfg.get(way + "_assistant") or {}).get("delegate") in there
+                 and cfg[way + "_assistant"]["delegate"] != by)
 
 
 def callback_note(db, cfg, task):
@@ -161,8 +174,10 @@ def callback_note(db, cfg, task):
     if not cfg or cfg.get("callback_origin") is not True:
         return ""
     by, channel, origin = db.execute("SELECT delegate,channel,origin_ts FROM jobs WHERE task=?", (task,)).fetchone()
-    if not by or by == (cfg.get("mail_assistant") or {}).get("delegate"):
-        return ""
+    if not by or by in ((cfg.get(way + "_assistant") or {}).get("delegate") for way in intent.OUTSIDE):
+        return ""           # those are called back by mail or by their task
+    if db.execute("SELECT 1 FROM desk_cases WHERE channel=? AND origin_ts=?", (channel, origin)).fetchone():
+        return ""           # the desk asks for the report
     if db.execute("SELECT 1 FROM jobs WHERE channel=? AND origin_ts=? AND role IS NOT 'intent' "
                   "AND state IN ('queued','running','held')", (channel, origin)).fetchone():
         return ""
@@ -197,7 +212,7 @@ def recipients(text, delegates=None):
             helpers.append(match[0])
         rest = rest[match.end():].lstrip(" ，,：:、/／\t\n")
         if worker == "claude":
-            rest = re.sub(r"^Code(?![a-zA-Z])[\s，,：:]*", "", rest, flags=re.I)
+            rest = re.sub(r"^Code(?![a-zA-Z])[\s，,：:、/／]*", "", rest, flags=re.I)
         join = re.match(r"(?:和|跟|與|与|及|&)\s*", rest)
         following = rest[join.end():] if join else ""
         if following and (intent.NAME.match(following) or (delegates and delegates.match(following))):
@@ -292,7 +307,7 @@ def delegate_of(e, cfg):
 @dataclass(frozen=True)
 class Command:
     event_id: str
-    kind: str          # task | council | intent | mail | propose | status | cancel | help | remember | memory | forget | card
+    kind: str          # task | council | intent | mail | wake | propose | status | cancel | help | remember | memory | forget | card | todo
     channel: str
     thread: str        # where replies go
     ts: str            # the command message itself
@@ -306,7 +321,11 @@ class Command:
     by: str = ""          # a delegate's name when another assistant dispatched it
     suggest_shared: bool = False  # display only, never the destination of an approval
     replaces: str = ""    # owner only: the current entry this one corrects
+    reporter: str = ""    # first secretary, never used for sender permissions
+    discuss: bool = False
+    stamp: str = ""
     mail: bool = False    # also ask the mail assistant, once the work is accepted
+    wake: bool = False    # also wake the assistant behind service_wake
 
 
 COMMAND = re.compile(r"!(task|council|status|cancel|help|remember|memory|forget|project)(?:\s+(.*))?", re.S | re.I)
@@ -366,6 +385,8 @@ def accept(payload, cfg, *, audit=None):
             audit(reason)
         return None
 
+    if cfg.get("secretaries") and ("edited" in e or e.get("subtype") == "message_changed"):
+        return desk.edited_receipt(e, cfg, delegate_of, Command, event_id, TS)
     metadata = e.get("metadata")
     if (e.get("user") == cfg["bot_user"] or e.get("app_id") == cfg["app"]
             or (isinstance(metadata, dict) and metadata.get("event_type") == EVENT_TYPE)):
@@ -398,6 +419,12 @@ def accept(payload, cfg, *, audit=None):
         return deny("invalid_thread")
     if len(text) > cfg["max_prompt_chars"] + 200:
         return deny("oversize")
+    if delegate and delegate["name"] == (cfg.get("wake_assistant") or {}).get("delegate"):
+        answer = wake.answer_of(text, delegate)
+        if answer:          # whatever it says, an answer starts no work
+            return Command(kind="wake_answer", by=delegate["name"], target=answer[0],
+                           prompt=slack_text(SENT_VIA.sub("", answer[1])), event_id=event_id,
+                           channel=e["channel"], thread=thread, ts=ts)
     tagged = False
     if delegate is not None:
         # Only the delegate's own tag. Never strip a project selector or treat a tag as identity.
@@ -426,7 +453,17 @@ def accept(payload, cfg, *, audit=None):
     if delegate and delegate["name"] == (cfg.get("mail_assistant") or {}).get("delegate"):
         answer = mail.answer_of(e["text"], delegate)      # before anything could read it as a request
         if answer:
-            return Command(kind="mail_answer", by=delegate["name"], target=answer, **base)
+            body = re.sub(r"^(?:MUSE|MAIL)-[0-9]{4,8}\s*[｜|:]?\s*", "", text.strip(), flags=re.I)
+            return Command(kind="mail_answer", by=delegate["name"], target=answer, prompt=body, **base)
+    if cfg.get("todo") is True and delegate is None and todo.wants(text):
+        return Command(kind="todo", target=slack_text(text), **base)
+    if desk.COMMAND.fullmatch(text.strip()):
+        if broadcast or (delegate and delegate.get("natural_only")):
+            return deny("natural_only")
+        # Read-only is about the desk. Plain work (`[Relay] !task ...`) stays open.
+        if delegate and cfg.get("secretaries", {}).get(delegate["name"]) == "read_only":
+            return deny("read_only")
+        return desk.parse(Command, slack_text(text.strip()), e["text"].strip(), delegate, base, cfg, TASK_ID)
     m = COMMAND.fullmatch(text.strip())
     wanted = CARD.fullmatch(text.strip()) if cfg.get("handoff_card") is True else None
     if wanted:
@@ -434,7 +471,8 @@ def accept(payload, cfg, *, audit=None):
             return deny("command_policy")
         return Command(kind="card", target=slack_text(wanted[1] or "").upper(), **base)
     if not m:
-        return natural(text, delegate, tagged, base, cfg) or deny("not_direct_or_not_request")
+        cmd = natural(text, delegate, tagged, base, cfg)
+        return desk.read_only_window(cmd, cfg) if cmd else deny("not_direct_or_not_request")
     if broadcast or (delegate and delegate["natural_only"]):
         return deny("natural_only")
     kind = m.group(1).lower()
@@ -445,7 +483,8 @@ def accept(payload, cfg, *, audit=None):
     if delegate is None:
         return cmd
     # No direct memory access, cancel or status.
-    needed = "task" if cmd.kind == "mail" and mail_reach(delegate["name"], cfg) else cmd.kind
+    asks = cmd.kind in intent.OUTSIDE and cfg[cmd.kind + "_assistant"]["delegate"] != delegate["name"]
+    needed = "task" if asks else cmd.kind
     return replace(cmd, by=delegate["name"]) if needed in delegate["commands"] else deny("command_policy")
 
 
@@ -459,32 +498,33 @@ def natural(text, delegate, tagged, base, cfg):
     if project is None or not rest or rest.startswith(("收到", "已收到", "我理解成", "轉貼", "转贴")):
         return None
     delegates = others(cfg)
-    reach = mail_reach(delegate["name"] if delegate else "", cfg)
+    sender = delegate["name"] if delegate else ""
     names, helpers = addressed(rest, delegates)
-    by_mail = bool(reach) and reach in named(helpers, cfg)
-    if not delegate and not names and not by_mail and base["thread"] != base["ts"] and cfg["thread_context"]:
+    asked = outside(helpers, sender, cfg)
+    if not delegate and not names and not asked and base["thread"] != base["ts"] and cfg["thread_context"]:
         # The owner types only names under a discussion: those assistants read the thread and answer.
         listed, helpers, left, _ = recipients(rest, delegates)
         if not left.strip(" ?？!！。.~～"):
-            names, by_mail = listed, bool(reach) and reach in named(helpers, cfg)
+            names, asked = listed, outside(helpers, sender, cfg)
     # Asking another assistant for something is not a request to a CLI that shares part of its name.
-    if not names and not by_mail and not intent.wants(delegates.sub("", rest) if delegates else rest, owner=not delegate,
-                                                      helper=not delegate and bool(reach) and reach in named(rest, cfg)):
+    if not names and not asked and not intent.wants(delegates.sub("", rest) if delegates else rest, owner=not delegate,
+                                                    helper=not delegate and bool(outside(rest, sender, cfg))):
         return None
-    if direct and not names and not by_mail:
+    if direct and not names and not asked:
         # A tagged "all three, discuss…" is explicit. Arbitrary tagged chatter is not.
         if not (tagged and intent.DISCUSS.search(rest) and EVERYONE.match(rest)):
             return None
     discussion = re.search(r"討論|讨论|商量|council|一起", rest, re.I) or (
         len(names) > 1 and intent.DISCUSS.search(rest))
     alternative = re.search(r"或(?:是)?\s*(?:" + intent.NAME.pattern + ")", rest, re.I)
-    if (names or by_mail) and not (names and (discussion or alternative)):
+    if (names or asked) and not (names and (discussion or alternative)):
         if delegate and "task" not in delegate["commands"]:
             return None
         if names:
-            cmd = Command(kind="task", worker=names[0], members=names, prompt=rest, project=project, mail=by_mail, **base)
+            cmd = Command(kind="task", worker=names[0], members=names, prompt=rest, project=project,
+                          **dict.fromkeys(asked, True), **base)
         else:
-            cmd = Command(kind="mail", prompt=rest, project=project, **base)
+            cmd = Command(kind=asked[0], prompt=rest, project=project, **dict.fromkeys(asked[1:], True), **base)
     else:
         cmd = Command(kind="intent", prompt=rest, project=project, **base)
     return replace(cmd, by=delegate["name"]) if delegate is not None else cmd
@@ -517,8 +557,8 @@ def parse_command(kind, rest, base, cfg):
             rest = rest[len("--fresh"):].strip()
         delegates = others(cfg)
         other = delegates.match(rest) if delegates and not w else None
-        if other and rest[other.end():].strip() and mail_reach("", cfg) in named(other[0], cfg):
-            return Command(kind="mail", prompt=rest, project=project, **base)
+        if other and rest[other.end():].strip() and outside(other[0], "", cfg):
+            return Command(kind=outside(other[0], "", cfg)[0], prompt=rest, project=project, **base)
         if not rest or (other and re.match(r"\s|$", rest[other.end():])):
             return help_cmd          # `!task <delegate>`: delegates send work, they never receive it
         return Command(kind=kind, worker=worker, prompt=rest, project=project, fresh=fresh, **base)
@@ -653,9 +693,13 @@ class Store:
             if "card_source" not in {r[1] for r in db.execute("PRAGMA table_info(outbox)")}:
                 db.execute("ALTER TABLE outbox ADD COLUMN card_source TEXT")
             db.execute(catchup.SCHEMA)
+            desk.install(db)
             db.execute(handoff.SCHEMA)
             db.execute(mail.SCHEMA)
             mail.upgrade(db)
+            db.execute(wake.SCHEMA)
+            todo.install(db)
+            db.execute("CREATE TABLE IF NOT EXISTS alarm(id INTEGER PRIMARY KEY CHECK(id=1), at REAL NOT NULL, problem TEXT)")
             db.execute(share.SCHEMA)
             if "handoff_id" not in {r[1] for r in db.execute("PRAGMA table_info(outbox)")}:
                 db.execute("ALTER TABLE outbox ADD COLUMN handoff_id INTEGER")
@@ -698,7 +742,9 @@ class Store:
 
     def ingest(self, cmd, cfg, now, event_ts=None):
         """Record one command exactly once. Returns the new task id, a reply kind, or None."""
-        if cmd.by and cmd.kind not in (*DELEGATE_COMMANDS, "intent", "propose", "receipt", "mail", "mail_answer"):
+        if cmd.by and cmd.kind not in (*DELEGATE_COMMANDS, "desk", "progress", "escalate",
+                                      "opinion", "report", "intent", "propose", "receipt", "mail", "mail_answer",
+                                      "wake", "wake_answer"):
             return None
         if cmd.kind == "propose" and not cmd.by:
             return None
@@ -707,14 +753,29 @@ class Store:
                               (cmd.event_id, cmd.channel, cmd.ts, now)).rowcount:
                 return None
             age = now - float(event_ts or cmd.ts)
+            if cmd.kind in desk.RECEIPTS:
+                if age > cfg["max_event_age"] or abs(now - float(cmd.ts)) > cfg["max_event_age"]:
+                    return None
+                return desk.evidence(db, cmd, cfg, now)
             if cmd.kind == "receipt":
                 return handoff.receive(db, cmd, now) if age <= cfg["max_event_age"] else None
             if cmd.kind == "mail_answer":
-                return mail.answered(db, cmd)
+                seen = mail.answered(db, cmd)
+                if abs(now - float(cmd.ts)) <= cfg["max_event_age"] and age <= cfg["max_event_age"]:
+                    if db.execute("SELECT 1 FROM mail WHERE id=? AND state='sent' AND answer IS NOT NULL",
+                                  (int(cmd.target),)).fetchone():
+                        desk.mailed_evidence(db, cmd, cfg, now, Command)
+                return seen
+            if cmd.kind == "wake_answer":
+                return wake.answered(self, db, cmd, now) if age <= cfg["max_event_age"] else None
             if age > cfg["max_event_age"]:
+                kept = todo.late(db, cmd, now) if cfg.get("todo") is True else ""
                 self._post(db, None, cmd.channel, cmd.thread,
-                           f"⏭️ 這則指令 {int(age // 60)} 分鐘後才送到 Agent Desk（電腦可能剛開機或斷線），為避免延遲誤觸沒有執行。需要的話請重新下指令。", now)
+                           f"⏭️ 這則指令 {int(age // 60)} 分鐘後才送到 Agent Desk（電腦可能剛開機或斷線），為避免延遲誤觸沒有執行。"
+                           + (f"還要做的話，請擁有者回「重跑 {kept}」。" if kept else "需要的話請重新下指令。"), now)
                 return "stale"
+            if cmd.kind == "todo":
+                return todo.handle(self, db, cmd, cfg, now, apply_memory)
             if cmd.kind == "help":
                 self._post(db, None, cmd.channel, cmd.thread, help_text(cfg), now)
                 return "help"
@@ -731,9 +792,12 @@ class Store:
                            card_source=sources[0] if sources else None)
                 return "card"
             if cmd.kind == "status":
-                self._post(db, None, cmd.channel, cmd.thread, status_text(db, now, cfg["workers"]), now)
+                self._post(db, None, cmd.channel, cmd.thread, status_text(db, now, cfg["workers"])
+                           + (todo.status(db, now) if cfg.get("todo") is True else ""), now)
                 return "status"
             if cmd.kind == "cancel":
+                if cfg.get("secretaries") and re.fullmatch(desk.CASE, cmd.target):
+                    return desk.cancel(self, db, cmd, now)
                 self._post(db, None, cmd.channel, cmd.thread, self._cancel(db, cmd.target, now), now)
                 council.release(self, db, now)
                 check.release(self, db, now)
@@ -773,8 +837,11 @@ class Store:
                     return "rejected"
                 limit = delegate["per_hour"]
                 used = db.execute("SELECT count(*) FROM (SELECT origin_ts FROM jobs WHERE delegate=? AND created>? "
-                                  "UNION SELECT origin_ts FROM mail WHERE by=? AND created>?)",
-                                  (cmd.by, now - 3600, cmd.by, now - 3600)).fetchone()[0]
+                                  "UNION SELECT origin_ts FROM mail WHERE by=? AND created>? "
+                                  "UNION SELECT origin_ts FROM wake WHERE by=? AND created>? "
+                                  "UNION SELECT origin_ts FROM desk_cases WHERE actor=? AND created>? "
+                                  "UNION SELECT origin_ts FROM desk_views WHERE actor=? AND created>?)",
+                                  (cmd.by, now - 3600) * 5).fetchone()[0]
                 if delegate.get("memory_proposals") is True:
                     # The unique event insert and one proposal row commit together.
                     # Count accepted proposals too. A council still counts as one job.
@@ -788,22 +855,47 @@ class Store:
                     return "rejected"
                 if cmd.kind == "propose":
                     return self._propose(db, cmd, delegate, project, now)
-            if cmd.kind == "mail":
-                mem.bind(db, cmd.channel, cmd.thread, project)
-                return mail.ask(self, db, cmd, cfg, now, awaited=named(cmd.prompt, cfg))
-            created = self._create(db, cmd, cfg, project, now)
-            if cmd.mail and TASK_ID.fullmatch(created):
-                mail.ask(self, db, cmd, cfg, now, others=True, awaited=named(cmd.prompt, cfg))
-            if cmd.by and TASK_ID.fullmatch(created):
+            return self.carry_out(db, cmd, cfg, project, now)
+
+    def carry_out(self, db, cmd, cfg, project, now):
+        """Start one checked request of any kind, inside the caller's transaction."""
+        if cmd.kind in ("mail", "wake"):
+            mem.bind(db, cmd.channel, cmd.thread, project)
+            return self._call(db, cmd, cfg, now) or "rejected"
+        if cmd.kind == "progress":
+            return progress.lookup(self, db, cmd, project, now)
+        if cmd.kind == "desk":
+            return desk.begin(self, db, cmd, cfg, project, now)
+        if cmd.kind == "escalate":
+            return desk.escalate(self, db, cmd, cfg, now)
+        created = self.dispatch(db, cmd, cfg, project, now)
+        if TASK_ID.fullmatch(created) and not desk.track(db, cmd, project, created, cfg, now):
+            self._queue_callback(db, cmd, cfg, now)
+        return created
+
+    def dispatch(self, db, cmd, cfg, project, now):
+        created = self._create(db, cmd, cfg, project, now)
+        if TASK_ID.fullmatch(created):
+            self._call(db, cmd, cfg, now, others=True)
+            if cmd.by:
                 db.execute("UPDATE jobs SET delegate=? WHERE channel=? AND origin_ts=?", (cmd.by, cmd.channel, cmd.ts))
-                if not cmd.mail:
-                    self._queue_callback(db, cmd, cfg, now)
-            return created
+        return created
+
+    def _call(self, db, cmd, cfg, now, others=False):
+        """Ask the assistants outside this computer. One that is woken answers along with the others; the one
+        asked by mail comes last. Returns the numbers of the accepted requests, or '' when there is none."""
+        sent = [wake.ask(self, db, cmd, cfg, now)] if "wake" in (cmd.kind, *(["wake"] if cmd.wake else [])) else []
+        if cmd.kind == "mail" or cmd.mail:
+            sent.append(mail.ask(self, db, cmd, cfg, now, others=others, awaited=named(cmd.prompt, cfg)))
+        return "、".join(n for n in sent if n != "rejected")
 
     def _queue_callback(self, db, cmd, cfg, now):
-        if (cfg.get("callback_origin") is True and cmd.kind in DELEGATE_COMMANDS and cmd.by
-                and cmd.by == (cfg.get("mail_assistant") or {}).get("delegate")):
-            mail.callback(self, db, cmd, cfg, now)
+        """Plain work of an assistant outside this computer: it hears once when everything has ended."""
+        if cfg.get("callback_origin") is not True or cmd.kind not in DELEGATE_COMMANDS or not cmd.by:
+            return
+        for way, module in (("mail", mail), ("wake", wake)):
+            if cmd.by == (cfg.get(way + "_assistant") or {}).get("delegate"):
+                module.callback(self, db, cmd, cfg, now)
 
     def _propose(self, db, cmd, delegate, project, now):
         if (delegate.get("memory_proposals") is not True or cmd.worker != delegate["memory_scope"]
@@ -956,10 +1048,10 @@ class Store:
                              f"可以改用 `!task {cfg['workers'][0]} …`，用法見 `!help`。")
             if parsed is None:
                 return close("done", "不是派工")
-            mode, assistants, by_mail = parsed
+            mode, assistants, asked = parsed
             # The interpreter may only confirm a name that is really in the message.
-            by_mail = by_mail and mail_reach(by or "", cfg) in named(text, cfg)
-            if not assistants and not by_mail:
+            asked = tuple(way for way in outside(text, by or "", cfg) if way in asked)
+            if not assistants and not asked:
                 return close("done", "不是派工")
             if by:
                 d = next((d for d in cfg.get("delegates") or () if d["name"] == by), None)
@@ -974,26 +1066,24 @@ class Store:
             project = assigned or project
             if not assistants:
                 mem.bind(db, channel, thread, project)
-                sent = mail.ask(self, db, Command(event_id="", kind="mail", channel=channel, thread=thread, ts=origin,
-                                                  prompt=text, by=by or ""), cfg, now, awaited=named(text, cfg))
-                close("done", "寄信：" + sent)
-                log.info("intent %s -> mail %s", task, sent)
+                sent = self._call(db, Command(event_id="", kind=asked[0], channel=channel, thread=thread, ts=origin, prompt=text,
+                                              by=by or "", **dict.fromkeys(asked[1:], True)), cfg, now) or "rejected"
+                close("done", "叫其他助手：" + sent)
+                log.info("intent %s -> %s", task, sent)
                 return sent
             chair = council.chair_for(assistants, cfg) if mode == "council" else assistants[0]
             cmd = Command(event_id="", kind=mode, channel=channel, thread=thread, ts=origin, worker=chair,
                           prompt=text, project=project, members=assistants if mode == "council" else (),
-                          by=by or "")
+                          by=by or "", **dict.fromkeys(asked, True))
             created = self._create(db, cmd, cfg, project, now)
             if not TASK_ID.fullmatch(created):
                 return close("done", "派工未成立：" + created)
             if by:
                 db.execute("UPDATE jobs SET delegate=? WHERE channel=? AND origin_ts=?", (by, channel, origin))
-            if by_mail:
-                by_mail = mail.ask(self, db, cmd, cfg, now, others=True, awaited=named(text, cfg)) != "rejected"
-            elif by:
-                self._queue_callback(db, cmd, cfg, now)
+            sent = self._call(db, cmd, cfg, now, others=True)
             description = intent.describe(mode, assistants, chair, text, created, project, by,
-                                          cfg["mail_assistant"]["delegate"] if by_mail else "")
+                                          last=cfg["mail_assistant"]["delegate"] if "MAIL-" in sent else "",
+                                          also=cfg["wake_assistant"]["delegate"] if "WAKE-" in sent else "")
             checker = check.waiting_for(db, created)
             if checker:
                 description += f"\n完成後由 {checker} 照訊息裡的驗收標準檢查。"
@@ -1002,6 +1092,8 @@ class Store:
                            ("收到。"+description, created))
             else:
                 self._post(db, created, channel, thread, description, now)
+            if not desk.track(db, cmd, project, created, cfg, now):
+                self._queue_callback(db, cmd, cfg, now)
             close("done", "派出 " + created)
             log.info("intent %s -> %s %s", task, mode, created)
             return created
@@ -1040,6 +1132,7 @@ class Store:
                            f"⚠️ **{task}**｜{sw.NAMES[worker]}｜Agent Desk 重新啟動時這件正在執行，結果不明，沒有自動重跑。需要的話請重新下指令。", now)
             db.execute("UPDATE outbox SET state='uncertain' WHERE state='sending'")
             mail.recover(db)
+            wake.recover(db, now)
             council.release(self, db, now)
             check.release(self, db, now)
 
@@ -1104,6 +1197,11 @@ class Store:
                 since = seq if role != "member" else db.execute(
                     "SELECT min(seq) FROM jobs WHERE council=? AND role='member'", (group,)).fetchone()[0]
                 history, inherited, safe = mem.history(db,channel,thread,since,worker,project)
+                room = mem.CONTEXT_BUDGET[worker] - mem._cost(history, worker)
+                previous, sources = progress.context(db, seq, worker, room)
+                if previous:
+                    parts.append(previous)
+                    refs |= sources
                 parts.append(history)
                 refs |= inherited
                 shareable = shareable and safe
@@ -1230,6 +1328,9 @@ class Store:
                           (row[0], msg_id)).fetchone():
                 db.execute("UPDATE outbox SET state='failed',error='cancelled' WHERE id=?", (msg_id,))
                 return False
+            if not desk.sendable(db, now, notice=msg_id):
+                db.execute("UPDATE outbox SET state='failed',error='inactive desk' WHERE id=?", (msg_id,))
+                return False
             if row[2] is not None and not handoff.sendable(db, row[2], now):
                 db.execute("UPDATE outbox SET state='failed',error='inactive handoff' WHERE id=?", (msg_id,))
                 return False
@@ -1275,6 +1376,13 @@ def help_text(cfg):
     if cfg.get("mail_assistant"):
         who = cfg["mail_assistant"]["delegate"]
         lines.append(f"• `!task {who} 內容` — 寄信叫 {who} 來這串看訊息。和其他助手一起叫時，{who} 最後才回，負責統整")
+    if cfg.get("wake_assistant"):
+        who = cfg["wake_assistant"]["delegate"]
+        lines.append(f"• `!task {who} 內容` — 叫醒 {who} 來這串看訊息，通常幾分鐘內回覆。和其他助手一起叫時，統整的人會等它五分鐘")
+    if cfg.get("secretaries"):
+        lines.append("• !desk 秘書 [--discuss] 題目｜!progress D0001｜!cancel D0001。可選 " + "、".join(cfg["secretaries"]))
+    if cfg.get("todo") is True:
+        lines.append("• `待辦` — 列出等你決定的事：失敗的工作、錯過的派工、記憶提議。照清單上的編號回覆就好")
     return "\n".join(lines) + f"""
 • `!status` — 看佇列與服務狀態　• `!cancel JOB-0001` — 取消任務
 **記憶**
@@ -1364,9 +1472,15 @@ def status_text(db, now, workers=WORKERS):
         queued = db.execute("SELECT count(*) FROM jobs WHERE worker=? AND state='queued'", (worker,)).fetchone()[0]
         now_doing = f"執行中 {running[0]}（{duration(now - running[1])}）" if running else "閒置"
         lines.append(f"• {sw.NAMES[worker]}：{now_doing}｜排隊 {queued}")
+    counts = desk.summary(db)
+    if counts:
+        lines.append("• 秘書回報｜" + "、".join(f"{progress.LABEL[k]} {v}" for k, v in counts.items()))
     mails = mail.summary(db)
     if any(mails.values()):
         lines.append(f"• 寄信：待寄 {mails['waiting']}｜等回覆 {mails['unanswered']}")
+    calls = wake.summary(db)
+    if any(calls.values()):
+        lines.append(f"• 叫醒：待叫 {calls['waiting']}｜等回覆 {calls['unanswered']}")
     held = db.execute("SELECT count(*) FROM jobs WHERE role='chair' AND state='held'").fetchone()[0]
     if held:
         lines.append(f"• 討論：{held} 場等待成員作答")
@@ -1388,10 +1502,12 @@ SLACK_ZH = {"connected": "已連線", "connecting": "連線中", "disconnected":
 # ---------------------------------------------------------------- service threads
 
 class Service:
-    def __init__(self, cfg, store, runner, web, stop_file, results_dir=None, clock=time.time):
+    def __init__(self, cfg, store, runner, web, stop_file, results_dir=None, clock=time.time, alarm=None):
         self.cfg, self.store, self.runner, self.web = cfg, store, runner, web
         self.stop_file = Path(stop_file)
         self.results_dir = results_dir
+        self.alarm = alarm              # None: nobody outside this computer hears that the service is alive
+        self.todo_due = 0
         self.clock = clock
         self.halt = threading.Event()
         self.started = clock()
@@ -1408,6 +1524,10 @@ class Service:
         return not self.halt.is_set()
 
     def start_threads(self):
+        desk.revalidate(self.store, self.cfg)
+        if self.cfg["todo"]:
+            with self.store.tx() as db:
+                todo.begin(db, self.clock())
         for worker in self.cfg["workers"]:
             self.threads.append(threading.Thread(target=self.work_loop, args=(worker,), name="w-" + worker, daemon=True))
             # Always running, so an interpretation queued before the settings changed still ends.
@@ -1419,6 +1539,12 @@ class Service:
             self.threads.append(threading.Thread(target=self.mail_loop, name="mail", daemon=True))
         else:
             mail.drop_all(self.store, self.clock())
+        if self.cfg["wake_assistant"]:
+            self.threads.append(threading.Thread(target=self.wake_loop, name="wake", daemon=True))
+        else:
+            wake.drop_all(self.store, self.clock())
+        if self.alarm:
+            self.threads.append(threading.Thread(target=self.alarm_loop, name="alarm", daemon=True))
         if self.cfg["share_folder"]:
             self.threads.append(threading.Thread(target=self.share_loop, name="share", daemon=True))
         for t in self.threads:
@@ -1499,7 +1625,7 @@ class Service:
                         if self.store.cancel_requested(task):
                             return "cancelled"
                     return None
-                extra = dict(brief_text=intent.brief(self.cfg["workers"], self.mail_names()), timeout=self.cfg["timeouts"].get("intent", 60)) if judge else {}
+                extra = dict(brief_text=intent.brief(self.cfg["workers"], self.outside_names()), timeout=self.cfg["timeouts"].get("intent", 60)) if judge else {}
                 if checking:
                     extra = dict(brief_text=check.BRIEF)
                 try:
@@ -1521,9 +1647,9 @@ class Service:
                 log.exception("worker %s error", worker)
                 self.halt.wait(5)
 
-    def mail_names(self):
-        who = (self.cfg["mail_assistant"] or {}).get("delegate")
-        return next(((d["name"], *d["aliases"]) for d in self.cfg["delegates"] if d["name"] == who), ())
+    def outside_names(self):
+        return [(way, (d["name"], *d["aliases"])) for way in intent.OUTSIDE for d in self.cfg["delegates"]
+                if d["name"] == (self.cfg[way + "_assistant"] or {}).get("delegate")]
 
     def around(self, task):
         """The rest of the Slack thread. A thread that cannot be read never stops the job."""
@@ -1538,7 +1664,7 @@ class Service:
             log.warning("thread not read for %s: %s", task, type(exc).__name__)
             return "（這次讀不到同一個討論串的其他訊息。如果因此看不懂任務，請直接說明缺什麼。）"
 
-    # mail and shared files: threads of their own, so a slow request or drive holds up nothing ---------
+    # mail, wake-up, alarm and shared files: threads of their own, so a slow request or drive holds up nothing ---------
     def mail_loop(self):
         while self.running():
             try:
@@ -1548,10 +1674,45 @@ class Service:
                 log.warning("mail error: %s", type(exc).__name__)
                 self.halt.wait(10)
 
+    def wake_loop(self):
+        while self.running():
+            try:
+                if not wake.step(self.store, self.cfg, self.clock()):
+                    self.halt.wait(1)
+            except Exception as exc:
+                log.warning("wake error: %s", type(exc).__name__)
+                self.halt.wait(10)
+
+    def alarm_loop(self):
+        """Report to the mail script in the owner's Google account while the service really works. The script mails
+        the owner after fifteen silent minutes. The report says nothing but that the service is alive."""
+        last = ""
+        while self.running():
+            if self.slack_state != "connected":
+                self.halt.wait(10)
+                continue
+            try:
+                answer = self.alarm(dict(beat=True))
+                problem = None if answer["ok"] and answer.get("watching") is True else "not set up"
+            except (LookupError, OSError, ValueError) as exc:
+                problem = type(exc).__name__
+            with self.store.tx() as db:
+                db.execute("INSERT OR REPLACE INTO alarm VALUES(1,?,?)", (self.clock(), problem))
+            if problem != last:
+                log.warning("alarm: %s", problem) if problem else log.info("alarm: ready")
+            last = problem
+            # Also while it is not set up: once the owner runs install, fifteen silent minutes would already mail.
+            self.halt.wait(BEAT_EVERY if problem in (None, "not set up") else 60)
+
     def share_loop(self):
         while self.running():
             try:
                 share.flush(self.store, self.cfg["share_folder"], self.clock())
+                if self.cfg["todo"] and self.clock() >= self.todo_due:
+                    problem = todo.save(self.store, self.cfg, self.cfg["share_folder"], self.clock())
+                    self.todo_due = self.clock() + (300 if problem else 30)
+                    if problem:
+                        log.warning("waiting list file not written: %s", problem)
                 self.halt.wait(1)
             except Exception as exc:
                 log.warning("shared files not written: %s", type(exc).__name__)
@@ -1619,7 +1780,12 @@ class Service:
         args = dict(channel=channel, thread_ts=thread, unfurl_links=False, unfurl_media=False,
                     text=plain(body)[:3900], blocks=[{"type": "markdown", "text": body}],
                     metadata={"event_type": EVENT_TYPE, "event_payload": {"outbox_id": msg_id}})
-        proposal = body.startswith(PROPOSAL_HEADER)
+        with self.store.tx() as db:
+            if db.execute("SELECT 1 FROM wake WHERE note=?", (msg_id,)).fetchone():
+                args["reply_broadcast"] = True      # the task looks through the channel, which hides plain replies
+        proposal = body.startswith((PROPOSAL_HEADER, "📋 進度｜"))
+        if body.startswith("📬 <@"):
+            args["blocks"] = [{"type": "section", "text": {"type": "mrkdwn", "text": body, "verbatim": True}}]
         if proposal:
             # No automatic markup, mentions or link expansion, even on block rejection.
             args.update(mrkdwn=False, parse="none", text=html.escape(body, quote=False),
@@ -1676,6 +1842,11 @@ class Service:
                 if self.cfg.get("catch_up") is True and self.slack_state == "connected":
                     with self.store.tx() as db:
                         catchup.alive(db, self.clock())
+                if self.cfg.get("secretaries") and self.slack_state == "connected":
+                    desk.tick(self.store, self.cfg, self.clock(), Command, mail, "mail")
+                if self.cfg["todo"] and self.slack_state == "connected":
+                    with self.store.tx() as db:
+                        todo.remind(self.store, db, self.clock())
             except Exception:
                 log.exception("heartbeat error")
             self.halt.wait(5)
@@ -1726,7 +1897,7 @@ class Service:
                     return None
                 payload = catchup.payload(message, channel, self.cfg)
                 cmd = accept(payload, self.cfg) if payload else None
-                if cmd and cmd.kind in ("receipt", "mail_answer"):
+                if cmd and cmd.kind in (*desk.RECEIPTS, "receipt", "mail_answer", "wake_answer"):
                     self.store.ingest(cmd, cfg, self.clock())
                     continue
                 if cmd is None or cmd.kind not in catchup.DISPATCH:
@@ -1746,9 +1917,11 @@ class Service:
                 left = sum(map(len, refused.values()))
                 for channel, commands in refused.items():
                     times = "、".join(c.ts for c in commands)
+                    kept = [todo.late(db, c, self.clock()) for c in commands] if self.cfg["todo"] else []
                     self.store._post(db, None, channel, commands[-1].thread,
-                                     f"⚠️ 離線期間的派工太多，還有 {len(commands)} 則沒有處理，已拒絕且不會重跑。"
-                                     f"需要時請重新下指令。訊息時間戳：{times}", self.clock())
+                                     f"⚠️ 離線期間的派工太多，還有 {len(commands)} 則沒有處理，"
+                                     + ("沒有執行，已放進待辦。請擁有者打「待辦」決定要不要重跑。" if kept and all(kept) else
+                                        "已拒絕且不會重跑。需要時請重新下指令。") + f"訊息時間戳：{times}", self.clock())
                 catchup.close_gap(db)
             log.info("catch-up: gap=%ss read=%s handled=%s left=%s notice_only=%s",
                      int(until - since), len(found), handled, left, stopped)
@@ -1943,7 +2116,8 @@ def cmd_run(cfg):
             store.beat(time.time(), "auth_error", 0, time.time(), stopped=time.time())
             return 2
         web = WebClient(token=tokens["SLACK_BOT_TOKEN"], timeout=15, retry_handlers=[])
-        service = Service(cfg, store, make_runner(cfg), web, stop, RUNTIME / "results")
+        service = Service(cfg, store, make_runner(cfg), web, stop, RUNTIME / "results",
+                          alarm=mail.call if cfg["alarm"] else None)
         try:
             who = web.auth_test()
             if who.get("team_id") != cfg["team"] or who.get("user_id") != cfg["bot_user"]:
@@ -1985,6 +2159,11 @@ def snapshot(db_path=RUNTIME / "service.sqlite", stop=RUNTIME / "stop.request"):
             if out["service"] == "running":
                 out["uptime"] = duration(now - started)
         out["jobs"] = {s: n for s, n in db.execute("SELECT state,count(*) FROM jobs GROUP BY state")}
+        out["desk"] = desk.summary(db)
+        out["todo_file"] = todo.summary(db)
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='alarm'").fetchone():
+            row = db.execute("SELECT at,problem FROM alarm").fetchone()
+            out["alarm"] = dict(at=row[0], problem=row[1]) if row else None
         out["outbox"] = {s: n for s, n in db.execute("SELECT state,count(*) FROM outbox GROUP BY state")}
         out["recent"] = [dict(zip(("task", "worker", "state", "seconds", "reason"), r)) for r in db.execute(
             "SELECT task,worker,state,round(coalesce(finished,?)-coalesce(started,created)),reason FROM jobs "
@@ -2083,9 +2262,12 @@ def cmd_selftest(cfg, worker, prompt, runner=None):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description="Slack Agent Desk")
-    p.add_argument("command", choices=["run", "status", "stop", "resume", "doctor", "check-slack", "selftest"])
+    p.add_argument("command", choices=["run", "status", "stop", "resume", "doctor", "check-slack", "selftest", "observe"])
     p.add_argument("--worker", choices=WORKERS + ("auto",))
     p.add_argument("--prompt", default="用兩句話說明你是誰、現在能幫使用者做什麼。")
+    p.add_argument("--case")
+    p.add_argument("--thread")
+    p.add_argument("--reader")
     args = p.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -2119,6 +2301,14 @@ def main(argv=None):
     except ValueError as exc:
         print(f"service.json 有問題：{explain(exc)}")
         return 1
+    if args.command == "observe":
+        path = RUNTIME / "service.sqlite"
+        if not path.is_file() or not all((args.case, args.thread, args.reader)):
+            p.error("observe needs an existing case, --case, --thread, --reader and a one-line transcript on stdin")
+        text = sys.stdin.readline(1024).strip()
+        result = desk.observe(Store(path), cfg, Command, args.case, args.thread, args.reader, text, time.time())
+        print(result or "not accepted")
+        return 0 if result in ("report", "opinion") else 1
     if args.command == "doctor":
         return cmd_doctor(cfg)
     if args.command == "check-slack":
