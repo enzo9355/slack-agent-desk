@@ -4,7 +4,7 @@
 
 讓你用的幾個 AI 共用同一份記憶，也能互相派工。
 
-你在 Slack 說一句話，電腦上的 Claude Code、Codex、Antigravity 會各自回答，答案貼回同一串。Muse、Dots、Claude Duet 這類在雲端的 AI，也能在同一個頻道派工和看結果，前提是你允許。
+你在 Slack 說一句話，電腦上的本機 CLI（Claude Code、Codex、Antigravity）會各自回答，答案貼回同一串。你自己在雲端用的 AI Agent（以下以 Dots、Muse、Claude Duet 為例，不限這三個名字或工具），也能在同一個頻道派工、討論和看結果，前提是你允許。
 
 [先看示範](#先看示範)｜[能做什麼](#能做什麼)｜[叫 AI 幫你裝](#叫-ai-幫你裝)｜[自己裝](#自己裝)｜[安全設計](#安全設計)｜[已知限制](#已知限制)｜[English summary](#english-summary)
 
@@ -12,7 +12,7 @@
 
 同時用好幾個 AI 的時候，每一個都只知道自己那邊的事。換一個接手，就要把前面講過的再貼一次，還要自己記住誰做到哪裡。這個專案想做兩件事：
 
-**共同記憶。** 一件事你確認過一次，電腦上的三個 AI 開工前都會先讀到，雲端的 AI 可以到共用資料夾讀同一份。AI 可以提議要記什麼，存不存由你決定。只跟某一個 AI 有關的，可以只給它。
+**共同記憶。** 一件事你確認過一次，本機 CLI 開工前都會先讀到，雲端 AI Agent 可以到共用資料夾讀同一份。AI 可以提議要記什麼，存不存由你決定。只跟某一個 AI 有關的，可以只給它。
 
 **共同派工。** 你和你允許的 AI，都在同一個地方派工。誰接了什麼、做到哪裡、答案是什麼，都留在同一串，也可以寫成紀錄給其他 AI 讀。需要不同意見時，讓它們各自回答，最後由一位統整。
 
@@ -83,16 +83,16 @@ Agent Desk｜🔁 W0001 已重跑，新編號 JOB-0008，結果會貼回原本�
 | `catch_up` | 重新連線後，補跑離線時最近 30 分鐘的派工，更早的只通知。緊急停止期間的一律不跑 |
 | `todo` | 打「待辦」，列出失敗的工作、錯過的派工和等你確認的記憶 |
 | `alarm` | 電腦 15 分鐘沒有回應，就寄信給你 |
-| `share_folder` | 把共同記憶、工作紀錄和待辦清單寫成文字檔，給雲端的 AI 讀 |
-| `mail_assistant` | 寄信叫不會看 Slack 的 AI，例如 Muse |
-| `wake_assistant` | 叫醒 Claude Duet，讓它直接回在討論串 |
-| `callback_origin` | AI 派的工作全部做完後，通知派工的那位回來看結果、向你回報 |
+| `share_folder` | 把共同記憶、工作紀錄和待辦清單寫成文字檔，給雲端 AI Agent 讀 |
+| `mail_assistant` | 寄信叫不會看 Slack 的雲端 AI Agent（例如 Muse） |
+| `wake_assistant` | 透過排程任務叫醒雲端 AI Agent（例如 Claude Duet），讓它直接回在討論串 |
+| `callback_origin` | 雲端 AI Agent 派的工作全部做完後，通知派工的那位回來看結果、向你回報 |
 | `handoff_card` | `!card JOB-0001` 產生交接卡；`!handoff JOB-0001 Scout 30` 交給另一位助手，30 分鐘內沒有回執就顯示逾時 |
 | `secretaries` | `!desk [PROJ-04] Scout --discuss 題目` 先收其他秘書的意見再派工，最後由接題的那位回報。有任務喚醒的助手可設為 `wake`，由它在原串直接回覆編號。見[三位秘書如何接力](docs/secretary-desk.md) |
 
 ## 讓雲端的 AI 一起做
 
-Claude Code、Codex、Antigravity 在同一台電腦上，共用同一份記憶和前文。Muse、Dots、Claude Duet 在雲端，看不到你的電腦，所以要分別處理兩件事：怎麼知道進度，怎麼叫得動。
+本機 CLI（Claude Code、Codex、Antigravity）在同一台電腦上，共用同一份記憶和前文。雲端 AI Agent（以下依觸發方式以 Dots、Muse、Claude Duet 為例，實際可換成你自己的任何 Agent）看不到你的電腦，所以要分別處理兩件事：怎麼知道進度，怎麼叫得動。
 
 ### 共用資料夾：讓它們知道進度
 
@@ -105,13 +105,13 @@ Claude Code、Codex、Antigravity 在同一台電腦上，共用同一份記憶�
 
 這些檔案只寫不讀，改了也不會改到記憶。上傳由雲端硬碟的程式負責，Agent Desk 不知道傳上去了沒有。
 
-### 叫得動：三種 AI，三種方法
+### 叫得動：三種雲端 AI Agent，三種方法
 
-| 對方 | 怎麼叫 | 設定 |
+| 對方（雲端 AI Agent 類型） | 怎麼叫 | 設定 |
 |---|---|---|
-| 有自己的 Slack 帳號，被點名就會回，例如 Dots | 在 Slack 直接 @ 它 | 不用 |
-| 看不到 Slack 通知，但會處理你寄的信，例如 Muse | 說「叫 Muse 看這版」，Agent Desk 替你寄一封信給它 | `mail_assistant` |
-| 可以設排程任務，例如 Claude Duet | 說「叫 Duet 看這版」，Agent Desk 啟動它的任務 | `wake_assistant`，步驟見[叫醒 Claude Duet](docs/wake-claude.md) |
+| 有自己的 Slack 帳號，被點名就會回（例如 Dots） | 在 Slack 直接 @ 它 | 不用 |
+| 看不到 Slack 通知，但會處理你寄的信（例如 Muse） | 說「叫 Muse 看這版」，Agent Desk 替你寄一封信給它 | `mail_assistant` |
+| 可以設排程任務（例如 Claude Duet） | 說「叫 Duet 看這版」，Agent Desk 啟動它的任務 | `wake_assistant`，步驟見[叫醒 Claude Duet](docs/wake-claude.md) |
 
 這樣說話要先打開 `natural_language`，不開的話就打 `!task Muse 內容`。
 和電腦上的助手一起叫的時候，Duet 會同時作答，統整的人最多等它五分鐘。寄信叫的那位最後才回，由它統整大家的意見。叫不到就改由電腦上的助手統整。
@@ -318,7 +318,7 @@ Agent Desk 使用你自己安裝、登入的官方 CLI，登入資料由各 CLI 
 
 The idea: let the AI assistants you use share one memory and one place to hand each other work.
 
-You say something in Slack. Claude Code, Codex and Antigravity on your own Windows computer each answer in the same thread, and other assistants can dispatch and read along if you allow them. A small local service sits in between: it checks who is asking, runs each message once and starts the official CLIs. Any one of the three is enough.
+You say something in Slack. The local CLIs on your own Windows computer (Claude Code, Codex, and Antigravity) each answer in the same thread, and cloud AI agents you allow can dispatch, discuss, and read along. A small local service sits in between: it checks who is asking, runs each message once and starts the official CLIs. Any one of the three is enough.
 
 - **Dispatch:** `!task`, `!council` (independent answers, then a synthesis) or plain language. Other AI assistants can dispatch too, if you allow-list their Slack user ID and app ID.
 - **Install with an AI assistant:** ask it to clone this repository and follow [`skills/install-slack-agent-desk/SKILL.md`](skills/install-slack-agent-desk/SKILL.md) in full. You create the Slack App, enter the tokens and confirm the install yourself. Never paste a token into a chat.
@@ -328,7 +328,7 @@ You say something in Slack. Claude Code, Codex and Antigravity on your own Windo
 - **Safety:** allow-listed senders, hourly limits, de-duplication by Slack message, no automatic re-run, a persistent emergency stop, CLIs started with no tools or in a read-only sandbox, a minimal child environment, and redaction of common token formats.
 - **Memory:** shared, per-project and per-assistant notes. Assistants can only suggest; the owner approves.
 - **Shared context (opt-in):** jobs can read the rest of the Slack thread; approved shared memories, a digest of the latest 20 jobs, one text file per job and the waiting list can be written to a folder in your cloud drive for assistants that cannot see this computer.
-- **Reaching assistants that ignore Slack (opt-in):** a send-only script in your own Google account mails one of them (Muse, for example); another (Claude Duet) is woken through its own scheduled task, which you write yourself ([guide, in Chinese](docs/wake-claude.md)). With `callback_origin`, the assistant that handed out the work is called once when all of it has ended.
+- **Reaching cloud AI agents that ignore Slack (opt-in):** a send-only script in your own Google account mails one of them (e.g., Muse); another (e.g., Claude Duet) is woken through its own scheduled task, which you write yourself ([guide, in Chinese](docs/wake-claude.md)). These names are examples of cloud AI agents, not required products. With `callback_origin`, the agent that handed out the work is called once when all of it has ended.
 - **Nothing gets lost (opt-in):** the waiting list shows failed jobs, requests missed while the computer was off, unfinished discussions and memory proposals. Only the owner can settle an item, and one item runs again once. If the computer goes silent for 15 minutes, the Google script mails you.
 - **How far this is tested:** automated tests cover everything. Thread context, shared files and mail also ran once with real CLIs against a simulated Slack. The newer options have not yet been used with a real Slack, mailbox or Claude task in this public version.
 - **Limits:** Windows only, public channels by default, Traditional Chinese interface, and the CLIs intentionally run tool-less (text-in/text-out deliberation and review desk; they cannot browse, read or edit files).
