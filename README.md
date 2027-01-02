@@ -113,6 +113,7 @@ Claude Code、Codex、Antigravity 在同一台電腦上，共用同一份記憶�
 | 看不到 Slack 通知，但會處理你寄的信，例如 Muse | 說「叫 Muse 看這版」，Agent Desk 替你寄一封信給它 | `mail_assistant` |
 | 可以設排程任務，例如 Claude Duet | 說「叫 Duet 看這版」，Agent Desk 啟動它的任務 | `wake_assistant`，步驟見[叫醒 Claude Duet](docs/wake-claude.md) |
 
+這樣說話要先打開 `natural_language`，不開的話就打 `!task Muse 內容`。
 和電腦上的助手一起叫的時候，Duet 會同時作答，統整的人最多等它五分鐘。寄信叫的那位最後才回，由它統整大家的意見。叫不到就改由電腦上的助手統整。
 
 **寄信的設定。** 填好下面這段，`delegate` 是 `delegates` 裡已啟用的一位：
@@ -140,7 +141,7 @@ Claude Code、Codex、Antigravity 在同一台電腦上，共用同一份記憶�
 **待辦。** 打開 `todo`，在 Slack 打「待辦」，會列出：
 
 - 失敗、逾時或中斷的工作
-- 電腦關機時錯過的派工，留 7 天
+- 電腦關機時錯過的派工，留 7 天（要同時打開 `catch_up`）
 - 沒有結論或卡住的討論，留 7 天
 - AI 提議、你還沒決定要不要記的事
 
