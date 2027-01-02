@@ -88,7 +88,7 @@ Agent Desk｜🔁 W0001 已重跑，新編號 JOB-0008，結果會貼回原本�
 | `wake_assistant` | 叫醒 Claude Duet，讓它直接回在討論串 |
 | `callback_origin` | AI 派的工作全部做完後，通知派工的那位回來看結果、向你回報 |
 | `handoff_card` | `!card JOB-0001` 產生交接卡；`!handoff JOB-0001 Scout 30` 交給另一位助手，30 分鐘內沒有回執就顯示逾時 |
-| `secretaries` | `!desk [PROJ-04] Scout --discuss 題目` 先收其他秘書的意見再派工，最後由接題的那位回報。見[三位秘書如何接力](docs/secretary-desk.md) |
+| `secretaries` | `!desk [PROJ-04] Scout --discuss 題目` 先收其他秘書的意見再派工，最後由接題的那位回報。有任務喚醒的助手可設為 `wake`，由它在原串直接回覆編號。見[三位秘書如何接力](docs/secretary-desk.md) |
 
 ## 讓雲端的 AI 一起做
 

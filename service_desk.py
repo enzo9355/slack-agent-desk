@@ -51,10 +51,11 @@ def validate(cfg, mail_name):
     aliases = set()
     for name, mode in modes.items():
         d = delegates.get(name)
-        if (not d or d.get("natural_only") or mode not in ("slack", "mail", "read_only")
+        if (not d or d.get("natural_only") or mode not in ("slack", "mail", "read_only", "wake")
+                or mode == "wake" and name != (cfg.get("wake_assistant") or {}).get("delegate")
                 or mode == "slack" and d["user"] == cfg["owner"]
                 or (mode == "mail") != (name == mail_name)
-                or d.get("tag_required") and mode != "read_only"
+                or d.get("tag_required") and mode not in ("read_only", "wake")
                 or mode != "read_only" and name not in d.get("tags", (name,))):
             raise ValueError("config secretaries: identity or delivery mode")
         for word in (name, *d.get("aliases", ())):
@@ -153,7 +154,7 @@ def parse(Command, text, raw, delegate, base, cfg, task_pattern):
                    discuss=discuss, **base)
 
 
-def receipt(Command, kind, rest, by, base, modes):
+def receipt(Command, kind, rest, by, base, modes, *, numbered=False):
     match = re.fullmatch(CASE + r"\s+(.+)", rest, re.S)
     if not match or base["thread"] >= base["ts"]:
         return None
@@ -164,7 +165,7 @@ def receipt(Command, kind, rest, by, base, modes):
         who, _, body = body.partition(" ")
         if modes.get(who) != "read_only":
             return None
-    elif not by or modes.get(who) == "read_only":
+    elif not by or modes.get(who) == "read_only" or (modes.get(who) == "wake") != numbered:
         return None
     stamp = re.match(r"v([0-9a-fA-F]{8})\s+", body)
     if stamp:
@@ -238,7 +239,7 @@ def finish(store, db, n, state, reason, now):
     store._post(db, None, channel, thread, f"{progress.code(n)}｜{reporter}｜{progress.LABEL[state]}。{reason}", now)
 
 
-def evidence(db, cmd, cfg, now, mail_id=None, *, observed=False):
+def evidence(db, cmd, cfg, now, mail_id=None, *, observed=False, numbered=False):
     """A receipt is evidence only from the requested identity after the actual Slack delivery."""
     kind = "opinion" if cmd.prompt.count("｜") == 1 else "report"
     n = int(cmd.target)
@@ -249,6 +250,7 @@ def evidence(db, cmd, cfg, now, mail_id=None, *, observed=False):
         (n, cmd.channel, cmd.thread, "consulting" if kind == "opinion" else "reporting", cmd.reporter, kind)).fetchone()
     if (not row or not row[2] or cmd.ts <= row[2] or float(cmd.ts) > row[3] or now > row[3]
             or row[0] != cfg.get("secretaries", {}).get(cmd.reporter)
+            or (row[0] == "wake") != numbered
             or (row[0] == "mail" and mail_id is None)
             or (row[0] == "read_only") != (cmd.kind == "confirm" and not cmd.by)
             or (cmd.by and cmd.by != cmd.reporter) or row[1] != mail_id or not progress.available(db, n)):
@@ -264,6 +266,26 @@ def evidence(db, cmd, cfg, now, mail_id=None, *, observed=False):
         state = "observed" if observed else "reported" if cmd.by else "confirmed"
         db.execute("UPDATE desk_cases SET state=? WHERE id=?", (state, n))
     return kind
+
+
+def wake_receipt(db, cmd, cfg, now, Command):
+    """A desk answer cannot fall through to an ordinary wake, even if its contents are invalid."""
+    row = db.execute("""SELECT r.case_id,r.who,r.kind,w.state,w.tries,w.answer FROM wake w
+        JOIN desk_requests r ON r.notice=w.note WHERE w.id=? AND w.channel=? AND w.thread=?""",
+        (int(cmd.target), cmd.channel, cmd.thread)).fetchone()
+    if not row:
+        return False
+    n, who, kind, state, tries, answer = row
+    if cmd.by != who or not tries or answer or state not in ("sending", "sent"):
+        return True
+    body = cmd.prompt.strip().removeprefix(f"!{kind} ").strip()
+    if not body.startswith(progress.code(n) + " "):
+        return True
+    base = dict(event_id=cmd.event_id, channel=cmd.channel, thread=cmd.thread, ts=cmd.ts)
+    reply = receipt(Command, kind, body, who, base, cfg["secretaries"], numbered=True)
+    if reply and evidence(db, reply, cfg, now, numbered=True) == kind:
+        db.execute("UPDATE wake SET answer=? WHERE id=?", (cmd.ts, int(cmd.target)))
+    return True
 
 
 def observe(store, cfg, Command, case, thread, who, text, now):
@@ -319,7 +341,20 @@ def notify(store, db, cfg, n, channel, thread, origin, who, kind, task, now):
     if version(db, cfg) != "":
         fields = "v校驗碼 " + fields
         sync = f"先重新下載 {INDEX} 原檔，將「校驗碼」換成末行 SHA256 前八碼，保留 v。讀不到請標未同步，勿猜測。"
-    if mode == "read_only":
+    if mode == "wake":
+        import service_wake as wake
+        actor = db.execute("SELECT actor FROM desk_cases WHERE id=?", (n,)).fetchone()[0]
+        request = SimpleNamespace(channel=channel, thread=thread, ts=origin, by=actor)
+        action = "提供獨立意見" if kind == "opinion" else "向提問者回報並說明取捨"
+        instructions = (f"請 {who} 讀完本串（thread_ts {thread}）並{subject}，{action}。勿再派工。{sync}"
+                        f"只回一次，格式為 [{who}] WAKE-編號｜{label} {fields}。"
+                        "編號用本則的 WAKE 編號，沒有的欄位填無。原題：")
+        result = wake.ask(store, db, request, cfg, now, instructions=instructions)
+        if result == "rejected":
+            finish(store, db, n, "blocked", f"{who} 通知未獲受理。", now)
+            return "blocked"
+        mid = db.execute("SELECT note FROM wake WHERE id=?", (int(result.split("-")[1]),)).fetchone()[0]
+    elif mode == "read_only":
         body = (f"{label}｜{who} 保持唯讀。請在原介面讀取本串並{subject}。"
                 f"{sync}收到後，僅限擁有者在此確認 !confirm {label} {who} {fields}")
     else:
@@ -329,7 +364,8 @@ def notify(store, db, cfg, n, channel, thread, origin, who, kind, task, now):
         body = (f"📬 {mention}｜{label} 請{subject}，{action}。僅在本串回覆一次，勿再派工。"
                 f"{sync}開頭與格式如下，欄位請填實際內容，沒有就寫無。請直接發完整訊息。\n"
                 f"{prefix}!{kind} {label} {fields}")
-    mid = store._post(db, None, channel, thread, body, now)
+    if mode != "wake":
+        mid = store._post(db, None, channel, thread, body, now)
     db.execute("INSERT INTO desk_requests(case_id,kind,who,mode,notice) VALUES(?,?,?,?,?)",
                (n, kind, who, mode, mid))
 
@@ -448,7 +484,8 @@ def advance(store, db, cfg, now, Command, mailer, table, row):
     if not requests:
         recipients = [w for w in modes if w != reporter] if kind == "opinion" else [reporter]
         for who in recipients:
-            notify(store, db, cfg, n, channel, thread, ts, who, kind, task, now)
+            if notify(store, db, cfg, n, channel, thread, ts, who, kind, task, now) == "blocked":
+                break
         return
     for who, mode, notice, delivery, sent_ts, mail_id, body in requests:
         if mode != modes.get(who) or delivery == "failed":

@@ -26,6 +26,7 @@ import urllib.request
 
 import service_council as council
 import service_mail as mail
+import service_desk as desk
 import service_workers as sw
 import vault
 
@@ -79,7 +80,7 @@ def answer_of(text, delegate):
 
 # ---------------------------------------------------------------- requests (inside the caller's transaction)
 
-def _queue(store, db, cmd, cfg, now, kind):
+def _queue(store, db, cmd, cfg, now, kind, instructions=""):
     who, site = cfg["wake_assistant"]["delegate"], cfg["wake_assistant"]["slack_site"]
     old = db.execute("SELECT id FROM wake WHERE channel=? AND origin_ts=?", (cmd.channel, cmd.ts)).fetchone()
     if old:
@@ -93,16 +94,17 @@ def _queue(store, db, cmd, cfg, now, kind):
     if kind == "ask":
         # The task looks through the channel for exactly this beginning, so this reply is also shown there.
         # The number of the thread is written out: an answer to the number of this post would end up elsewhere.
+        question = instructions or (f"請 {who} 讀完這個討論串，再把自己的看法回在同一串（thread_ts {cmd.thread}）。"
+                                    f"{cmd.by or '擁有者'} 問的是這則：")
         db.execute("UPDATE wake SET note=? WHERE id=?", (store._post(
             db, None, cmd.channel, cmd.thread,
-            f"📣 {number(n)}｜請 {who} 讀完這個討論串，再把自己的看法回在同一串（thread_ts {cmd.thread}）。"
-            f"{cmd.by or '擁有者'} 問的是這則：{mail.link(site, cmd.channel, cmd.thread, cmd.ts)}", now), n))
+            f"📣 {number(n)}｜{question}{mail.link(site, cmd.channel, cmd.thread, cmd.ts)}", now), n))
     return number(n)
 
 
-def ask(store, db, cmd, cfg, now):
+def ask(store, db, cmd, cfg, now, *, instructions=""):
     """Queue one request for this Slack message. Returns its number, or 'rejected' after saying why."""
-    return _queue(store, db, cmd, cfg, now, "ask")
+    return _queue(store, db, cmd, cfg, now, "ask", instructions)
 
 
 def callback(store, db, cmd, cfg, now):
@@ -191,6 +193,9 @@ def step(store, cfg, now, start=start):
                          (now, now - FRESH)).fetchone()
         if row:
             n, channel, thread, ts, kind, tries, note, since, posted, posted_ts = row
+            if note and not desk.sendable(db, now, notice=note):
+                db.execute("UPDATE wake SET state='cancelled' WHERE id=?", (n,))
+                return True
             if kind == "callback" and mail.cancelled(db, channel, ts, kind):
                 db.execute("UPDATE wake SET state='cancelled' WHERE id=?", (n,))
                 return True

@@ -767,7 +767,11 @@ class Store:
                         desk.mailed_evidence(db, cmd, cfg, now, Command)
                 return seen
             if cmd.kind == "wake_answer":
-                return wake.answered(self, db, cmd, now) if age <= cfg["max_event_age"] else None
+                if age > cfg["max_event_age"] or abs(now - float(cmd.ts)) > cfg["max_event_age"]:
+                    return None
+                if desk.wake_receipt(db, cmd, cfg, now, Command):
+                    return "wake_answer"
+                return wake.answered(self, db, cmd, now)
             if age > cfg["max_event_age"]:
                 kept = todo.late(db, cmd, now) if cfg.get("todo") is True else ""
                 self._post(db, None, cmd.channel, cmd.thread,

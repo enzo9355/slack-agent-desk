@@ -16,6 +16,7 @@ from pathlib import Path
 import service as s
 import service_catchup as catchup
 import service_desk as desk
+import service_wake as wake
 import service_mail as mail
 import service_progress as progress
 import service_share as share
@@ -220,7 +221,7 @@ def play(folder, out=print):
 
 
 def play_desk(folder, out=print):
-    """A separate scenario with synthetic Slack, inbox, operator and worker responses."""
+    """A separate scenario with synthetic Slack, inbox, wake and worker responses."""
     d = Demo(folder, out)
     cfg = s.check_config(dict(
         team=CFG["team"], app=CFG["app"], owner=OWNER, bot_user=CFG["bot_user"], channels=[CHANNEL],
@@ -228,7 +229,8 @@ def play_desk(folder, out=print):
         delegates=[dict(name="Scout", user="U0SCOUT", app="A0SCOUT", enabled=True),
                    dict(name="Pilot", user=OWNER, app="A0PILOT", enabled=True),
                    dict(name="Relay", user=OWNER, app="A0RELAY", enabled=True, tag_required=True)],
-        secretaries={"Scout":"slack", "Pilot":"mail", "Relay":"read_only"},
+        wake_assistant=dict(delegate="Relay", task="trig_01TESTTESTTEST", slack_site="https://demo.slack.com"),
+        secretaries={"Scout":"slack", "Pilot":"mail", "Relay":"wake"},
         mail_assistant=dict(delegate="Pilot", address="demo@example.com", slack_site="https://demo.slack.com")))
     d.router.cfg = cfg
 
@@ -237,7 +239,7 @@ def play_desk(folder, out=print):
         desk.tick(d.store, cfg, d.now, s.Command, mail, "mail")
         d.deliver()
 
-    out("離線示範。Slack、郵件、助手回覆與人工確認皆為模擬，狀態變更由正式程式執行。")
+    out("離線示範。Slack、郵件、任務喚醒與助手回覆皆為模擬，狀態變更由正式程式執行。")
     d.title("1. 先向兩位秘書徵詢意見")
     d.say("!desk [PROJ-04] Scout --discuss 試算公式 12×3 與 12×3＋5 為何不同？運費每張訂單 5 元。")
     root = d.slack.messages[0]["ts"]
@@ -250,7 +252,9 @@ def play_desk(folder, out=print):
           root, "Pilot", user=OWNER, app_id="A0PILOT")
     advance()
     out(f"只收到一個意見時，本機工作數為 {d.jobs()}。")
-    d.say(f"!confirm D0001 Relay v{version} 運費只計一次｜按訂單收費", root)
+    wake.step(d.store, cfg, d.now, start=lambda *_: ("sent", None))
+    d.say(f"[Relay] WAKE-0001｜D0001 v{version} 運費只計一次｜按訂單收費",
+          root, "Relay", user=OWNER, app_id="A0RELAY")
     advance()
     d.title("2. 本機交件，原秘書核對")
     d.work("codex", "商品小計 36 元。每張訂單加運費 5 元，應付總額 41 元。")

@@ -28,6 +28,8 @@ class Demo(unittest.TestCase):
                 patch("subprocess.Popen", side_effect=AssertionError("process")):
             demo.play_desk(tmp, lines.append)
         text = "\n".join(lines)
+        self.assertIn("[Relay] WAKE-0001｜D0001", text)
+        self.assertNotIn("!confirm", text)
         self.assertIn("本機工作數為 0", text)
         self.assertIn("待原秘書回報", text)
         self.assertIn("原串已回報", text)

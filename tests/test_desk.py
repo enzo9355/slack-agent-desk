@@ -97,6 +97,104 @@ class Desk(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 config(secretaries=bad)
 
+    def use_wake(self):
+        from tests.test_wake import WAKER
+        self.cfg.update(secretaries=dict(MODES, Relay="wake"), wake_assistant=WAKER, callback_origin=True)
+        desk.validate(self.cfg, "Pilot")
+
+    def wake_once(self):
+        from service_wake import step
+        start = Mock(return_value=("sent", None))
+        self.assertTrue(step(self.store, self.cfg, self.now, start))
+        start.assert_called_once()
+
+    def test_automatic_discussion_preserves_each_origin(self):
+        self.use_wake()
+        for i, (origin, worker) in enumerate(zip(MODES, ("codex", "claude", "antigravity")), 1):
+            case = progress.code(i)
+            self.assertEqual(self.send(f"[{origin}] !desk [{PROJECT}] --discuss --to {worker} 核對運費", origin), case)
+            self.notify()
+            for who in MODES:
+                if who != origin:
+                    self.assertEqual(self.first("SELECT count(*) FROM jobs"), i - 1)
+                    self.answer_case(who, i, "opinion", f"{who}建議｜只收一次")
+                    self.tick()
+            prompt = self.run_work(worker)
+            for who in MODES:
+                if who != origin:
+                    self.assertIn(f"{who}建議", prompt)
+            self.drain()
+            self.notify()
+            self.assertEqual(self.rows("SELECT who FROM desk_requests WHERE case_id=? AND kind='report'", i), [(origin,)])
+            self.answer_case(origin, i, "report", FINAL)
+            self.tick()
+            self.assertEqual(self.rows("SELECT reporter,state FROM desk_cases WHERE id=?", i), [(origin, "reported")])
+            self.assertEqual(self.first("SELECT count(*) FROM jobs"), i)
+            self.assertEqual(self.first("SELECT count(*) FROM wake"), i)
+            self.assertEqual(self.first(f"SELECT count(*) FROM {TABLE}"), i)
+        self.assertEqual(self.first("SELECT count(*) FROM desk_requests WHERE evidence IS NOT NULL AND relayed=0"), 9)
+
+    def answer_case(self, who, i, kind, body):
+        text = f"!{kind} {progress.code(i)} {body}"
+        if who == "Pilot":
+            self.mail()
+            text = f"{mailer.number(i)}｜{text}"
+        if who == "Relay":
+            self.wake_once()
+            text = f"WAKE-{i:04d}｜{text}"
+        self.send(f"[{who}] {text}", who)
+        self.send(f"[{who}] {text}", who)
+
+    def test_wake_requires_a_live_matching_number_and_version(self):
+        from unittest.mock import patch
+        self.use_wake()
+        with patch.object(desk, "version", return_value="cafecafe"):
+            self.start("--to self 試算", "Relay")
+            self.notify()
+            words = "[Relay] WAKE-0001｜D0001 vcafecafe " + FINAL
+            self.send(words, "Relay")
+            self.wake_once()
+            self.send(words, "Relay", SECOND)
+            self.send(words.replace("D0001", "D0002"), "Relay")
+            self.send(words.replace("cafecafe", "deadbeef"), "Relay")
+            self.send("[Relay] !report D0001 vcafecafe " + FINAL, "Relay")
+            self.send("[Relay] WAKE-0001｜請 Codex 再檢查", "Relay")
+            self.send("!confirm D0001 Relay vcafecafe " + FINAL)
+            self.assertEqual(self.first("SELECT state FROM desk_cases"), "reporting")
+            self.assertIsNone(self.first("SELECT answer FROM wake"))
+            self.send(words, "Relay")
+            self.assertEqual(self.first("SELECT state FROM desk_cases"), "reported")
+            self.assertFalse(self.rows("SELECT task FROM jobs"))
+
+    def test_wake_does_not_fire_after_cancel(self):
+        from service_wake import step
+        self.use_wake()
+        self.start("--discuss 核對公式")
+        self.notify()
+        self.send("!cancel D0001")
+        start = Mock()
+        self.assertTrue(step(self.store, self.cfg, self.now, start))
+        start.assert_not_called()
+
+    def test_wake_mode_keeps_tagged_dispatch_and_only_one_callback(self):
+        self.use_wake()
+        self.assertIsNone(self.send("請 Codex 核對運費", "Relay"))
+        self.assertEqual(self.send("[Relay] !task codex 核對運費", "Relay"), "JOB-0001")
+        self.assertFalse(self.rows("SELECT id FROM wake"))
+        self.run_work("codex")
+        self.drain()
+        self.notify()
+        self.assertEqual(self.rows("SELECT kind FROM wake"), [("ask",)])
+        self.answer_case("Relay", 1, "report", FINAL)
+        self.assertEqual(self.first("SELECT state FROM desk_cases"), "reported")
+        self.assertTrue(self.send("[Relay] 請 Codex 核對公式", "Relay"))
+        self.assertTrue(self.send("[Relay] !council 比較兩版", "Relay"))
+        self.assertEqual(self.first("SELECT count(*) FROM desk_cases WHERE reporter='Relay'"), 3)
+
+    def test_wake_mode_requires_the_matching_task(self):
+        with self.assertRaises(ValueError):
+            config(mail_assistant=HELPER, secretaries=dict(MODES, Relay="wake"))
+
     def test_three_simple_no_cli(self):
         for index, name in enumerate(MODES, 1):
             self.assertEqual(self.start("單價12，三件多少錢", name), progress.code(index))
