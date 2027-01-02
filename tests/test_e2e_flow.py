@@ -15,7 +15,7 @@ import service_workers as sw
 from tests.flow import Base
 from tests.helpers import OWNER, RAW, config, event
 
-SITE = "https://portfolio-team.slack.com"
+SITE = "https://example-team.slack.com"
 DOTS = dict(name="Dots", user="U0DOTS", app="A0DOTS", enabled=True, per_hour=12, memory_scope="dots",
             memory_proposals=True)
 MUSE = dict(name="Muse", user=OWNER, app="A0MUSE", enabled=True, per_hour=12, direct_requests=True,

@@ -80,10 +80,4 @@
 | 6 | Duet 獨立驗收與記憶提議確認 | 以 Duet 發出 `[Duet] !task codex 寫 add 函式。驗收：1. 有 add 函式 2. 附一個測試` | 驗收者完成後顯示 🟢／🔴／🟡 結論與 `**Duet**` 回呼提示（不 self-ping 擁有者）；若有 `[記憶提議]`，確認用 `!remember P0001 共同` 可升格進 `shared-memory.txt` | ☐ |
 | 7 | 記憶撤回（fail-closed） | 在第 3 項原串輸入 `!forget [PROJ-04] M0001` | `shared-memory.txt` 不再含 `M0001`，`recent-activity.txt` 與對應 `jobs/YYYY-MM/JOB-xxxx.txt` 的舊成果內容自動收回 | ☐ |
 
-## 3. 作品集截圖建議（務必去敏）
-
-- 截圖前遮掉或確認畫面不含真實 workspace ID、頻道 ID、Email 與任何憑證。
-- 建議收錄 2 張實測截圖（放進 `docs/images/` 並在 `README.md` 引用）：
-  1. Slack 討論串截圖：完整呈現「秘書派工 → 本機三強回覆 → 主席統整 → `📬 MAIL-xxxx` → 原派工秘書回報結論」。
-  2. Google Drive 共用資料夾截圖：顯示 `shared-memory.txt`、`recent-activity.txt` 與 `jobs/` 目錄結構。
-- 完成實測後，即可將 `README.md`「已知限制」中「尚未接上真的 Slack、雲端硬碟和信箱」更新為實際測試日期與通過項目。
+完成實測後，即可將 `README.md`「已知限制」中「尚未接上真的 Slack、雲端硬碟和信箱」更新為實際測試日期與通過項目。
